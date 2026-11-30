@@ -29,6 +29,8 @@ INSERT INTO `permission`
 (12, 'order:read',           '查看工单',     'API', NULL, NULL, NULL, '/api/orders/**', 'GET', NULL, 11),
 (13, 'order:update',         '修改工单',     'API', NULL, NULL, NULL, '/api/orders', 'PUT', NULL, 12),
 (14, 'order:delete',         '删除工单',     'API', NULL, NULL, NULL, '/api/orders/**', 'DELETE', NULL, 13),
+(15, 'order:progress',     '推进工单进度', 'API', NULL, NULL, NULL, '/api/orders/*/status', 'PUT', NULL, 14),
+(16, 'order:evaluate',     '提交服务评价', 'API', NULL, NULL, NULL, '/api/evaluations', 'POST', NULL, 15),
 
 (21, 'file:upload',          '上传附件',     'API', NULL, NULL, NULL, '/api/files/**', 'POST', NULL, 20),
 (22, 'file:read',            '读取附件',     'API', NULL, NULL, NULL, '/api/files/**', 'GET', NULL, 21),
@@ -59,8 +61,8 @@ ON DUPLICATE KEY UPDATE
 -- 角色权限
 INSERT IGNORE INTO `role_permission` (`role_id`, `permission_id`) VALUES
 (1, 40),
-(2, 1), (2, 2), (2, 4), (2, 5), (2, 9), (2, 11), (2, 12), (2, 21), (2, 22),
-(3, 1), (3, 2), (3, 3), (3, 5), (3, 12), (3, 13), (3, 22);
+(2, 1), (2, 2), (2, 4), (2, 5), (2, 9), (2, 11), (2, 12), (2, 21), (2, 22), (2, 15), (2, 16),
+(3, 1), (3, 2), (3, 3), (3, 5), (3, 12), (3, 13), (3, 22), (3, 15);
 
 -- 用户角色（按用户名关联，已存在则忽略）
 INSERT IGNORE INTO `user_role` (`user_id`, `role_id`)

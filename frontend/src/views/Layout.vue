@@ -26,21 +26,53 @@
           <span class="page-title">{{ currentTitle }}</span>
           <span class="page-subtitle">校园维修服务统一工作台</span>
         </div>
-        <el-dropdown v-if="user" trigger="click" @command="handleCommand">
-          <span class="user-entry">
-            <span class="avatar">{{ avatarText }}</span>
-            <span class="user-info">
-              <strong>{{ user.realName || user.username }}</strong>
-              <small>{{ roleLabel }}</small>
+        <div class="header-actions">
+          <el-popover v-model:visible="notificationVisible" placement="bottom-end" :width="360" trigger="click">
+            <template #reference>
+              <button class="notification-button" type="button" title="通知消息">
+                <el-badge :value="unreadCount" :hidden="unreadCount === 0" :max="99">
+                  <el-icon><Bell /></el-icon>
+                </el-badge>
+              </button>
+            </template>
+            <div class="notification-panel">
+              <div class="notification-title">
+                <strong>通知消息</strong>
+                <div class="notification-title-actions">
+                  <span>{{ unreadCount }} 条未读</span>
+                  <button v-if="unreadCount > 0" class="notification-read-all" type="button"
+                          @click="readAllNotifications">全部已读</button>
+                </div>
+              </div>
+              <el-scrollbar max-height="360px">
+                <button v-for="item in notifications" :key="item.id" type="button"
+                        class="notification-item" :class="{ unread: !item.isRead }"
+                        @click="readNotification(item)">
+                  <strong>{{ item.title }}</strong>
+                  <span>{{ item.content || '' }}</span>
+                  <small>{{ fmtNotificationTime(item.gmtCreate) }}</small>
+                </button>
+                <el-empty v-if="notifications.length === 0" description="暂无通知" :image-size="60" />
+              </el-scrollbar>
+            </div>
+          </el-popover>
+
+          <el-dropdown v-if="user" trigger="click" @command="handleCommand">
+            <span class="user-entry">
+              <span class="avatar">{{ avatarText }}</span>
+              <span class="user-info">
+                <strong>{{ user.realName || user.username }}</strong>
+                <small>{{ roleLabel }}</small>
+              </span>
+              <el-icon><ArrowDown /></el-icon>
             </span>
-            <el-icon><ArrowDown /></el-icon>
-          </span>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="logout">退出登录</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="logout">退出登录</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </div>
       </el-header>
 
       <el-main class="main">
@@ -55,12 +87,14 @@
 </template>
 
 <script setup>
-import { computed } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
-import { ArrowDown, Tools } from '@element-plus/icons-vue';
+import { ArrowDown, Bell, Tools } from '@element-plus/icons-vue';
 import SidebarMenu from '../components/SidebarMenu.vue';
 import { logout } from '../api/auth';
+import { fetchNotifications, markAllNotificationsRead, markNotificationRead } from '../api/notifications';
+import { formatApiError } from '../api/http';
 import { authState, clearSession } from '../auth/session';
 import { resetDynamicRoutes } from '../router/dynamicRoutes';
 
@@ -75,7 +109,53 @@ const roleLabel = computed(() => ({
   STUDENT: '学生用户',
   WORKER: '维修师傅'
 }[user.value?.role] || user.value?.role || '用户'));
+const notificationVisible = ref(false);
+const notifications = ref([]);
+const unreadCount = ref(0);
+let notificationTimer = null;
+
+async function loadNotifications() {
+  try {
+    const data = await fetchNotifications();
+    notifications.value = data.items || [];
+    unreadCount.value = Number(data.unreadCount || 0);
+  } catch {
+    // 通知轮询失败不打断主页面。
+  }
+}
+
+async function readNotification(item) {
+  if (item.isRead) return;
+  try {
+    await markNotificationRead(item.id);
+    item.isRead = true;
+    unreadCount.value = Math.max(0, unreadCount.value - 1);
+  } catch (error) {
+    ElMessage.error(formatApiError(error));
+  }
+}
+
+async function readAllNotifications() {
+  try {
+    await markAllNotificationsRead();
+    notifications.value = notifications.value.map((item) => ({ ...item, isRead: true }));
+    unreadCount.value = 0;
+    ElMessage.success('已全部标记为已读');
+  } catch (error) {
+    ElMessage.error(formatApiError(error));
+  }
+}
+
+const fmtNotificationTime = (time) => (time ? String(time).replace('T', ' ').slice(0, 16) : '');
+
 const avatarText = computed(() => (user.value?.realName || user.value?.username || 'U').slice(0, 1));
+
+onMounted(() => {
+  loadNotifications();
+  notificationTimer = setInterval(loadNotifications, 30000);
+});
+
+onBeforeUnmount(() => clearInterval(notificationTimer));
 
 async function handleCommand(command) {
   if (command !== 'logout') return;
@@ -157,6 +237,50 @@ async function handleCommand(command) {
 .header-left { display: flex; flex-direction: column; gap: 4px; }
 .page-title { color: #24445f; font-size: 19px; font-weight: 700; }
 .page-subtitle { color: #94a5b5; font-size: 12px; }
+
+.header-actions { display: flex; align-items: center; gap: 8px; }
+.notification-button {
+  width: 38px;
+  height: 38px;
+  border: 1px solid #dfeefa;
+  border-radius: 11px;
+  background: #f7fbff;
+  color: #50708d;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  font-size: 18px;
+}
+.notification-button:hover { background: #eaf4fd; color: #2f7fc8; }
+.notification-title { display: flex; justify-content: space-between; align-items: center; padding: 4px 4px 12px; color: #304d66; }
+.notification-title span { color: #8a9caf; font-size: 12px; }
+.notification-title-actions { display: flex; align-items: center; gap: 8px; }
+.notification-read-all {
+  border: 0;
+  background: transparent;
+  color: #2f7fc8;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0;
+}
+.notification-read-all:hover { text-decoration: underline; }
+.notification-item {
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid #edf3f8;
+  background: #fff;
+  padding: 11px 8px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.notification-item:hover { background: #f5faff; }
+.notification-item.unread { background: #edf7ff; }
+.notification-item strong { color: #365873; font-size: 13px; }
+.notification-item span { color: #71869a; font-size: 12px; line-height: 1.5; }
+.notification-item small { color: #a0adba; font-size: 11px; }
 .user-entry {
   display: flex;
   align-items: center;

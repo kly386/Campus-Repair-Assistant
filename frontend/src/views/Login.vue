@@ -243,6 +243,14 @@
         </div>
       </div>
 
+      <div class="forgot-entry">
+        <router-link class="switch-link" to="/forgot-password">忘记密码？</router-link>
+      </div>
+
+      <div class="switch-entry">
+        还没有账号？<router-link class="switch-link" to="/register">立即注册</router-link>
+      </div>
+
       <div class="login-footer">登录即表示同意校园快修服务使用规范</div>
     </el-card>
   </div>
@@ -306,7 +314,8 @@ const locked = ref(lockUntil.value > 0);
 if (!locked.value) localStorage.removeItem(LOCK_UNTIL_KEY);
 
 const pwdFormRef = ref(null);
-const pwdForm = reactive({ username: '', password: '', captchaId: '', captchaCode: '' });
+const initialUsername = typeof route.query.username === 'string' ? route.query.username : '';
+const pwdForm = reactive({ username: initialUsername, password: '', captchaId: '', captchaCode: '' });
 const pwdRules = {
   username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
@@ -740,6 +749,10 @@ onUnmounted(() => {
 .mock-alert { margin-bottom: 14px; border-radius: 9px; }
 .error-alert { margin-top: 14px; border-radius: 9px; }
 .login-footer { margin-top: 18px; text-align: center; color: #a0adba; font-size: 12px; }
+.switch-entry { margin-top: 16px; text-align: center; color: #70859a; font-size: 13px; }
+.forgot-entry { margin-top: 10px; text-align: right; font-size: 13px; }
+.switch-link { color: #3d8fda; font-weight: 600; text-decoration: none; }
+.switch-link:hover { text-decoration: underline; }
 .wx-panel { display: flex; flex-direction: column; align-items: center; padding: 4px 0 8px; }
 .qr-frame {
   position: relative; width: 240px; height: 240px; padding: 10px; border-radius: 16px;

@@ -4,6 +4,8 @@ import com.example.campusrepair.config.AuthContext;
 import com.example.campusrepair.dto.ApiResponse;
 import com.example.campusrepair.dto.ClientInfo;
 import com.example.campusrepair.dto.LoginResult;
+import com.example.campusrepair.dto.RegisterRequest;
+import com.example.campusrepair.dto.ResetPasswordRequest;
 import com.example.campusrepair.service.AuthCodeService;
 import com.example.campusrepair.service.AuthService;
 import com.example.campusrepair.service.RateLimitService;
@@ -85,6 +87,20 @@ public class AuthController {
         rateLimitService.checkLogin(client.ip());
         return ApiResponse.success(authService.loginByPassword(
                 req.getUsername(), req.getPassword(), req.getCaptchaId(), req.getCaptchaCode(), client));
+    }
+
+    @PostMapping("/register")
+    public ApiResponse<Void> register(@Valid @RequestBody RegisterRequest req) {
+        authService.registerByPassword(req.getUsername(), req.getStudentNo(), req.getRealName(),
+                req.getPassword(), req.getConfirmPassword(), req.getCaptchaId(), req.getCaptchaCode());
+        return ApiResponse.success("注册成功", null);
+    }
+
+    @PostMapping("/reset-password")
+    public ApiResponse<Void> resetPassword(@Valid @RequestBody ResetPasswordRequest req) {
+        authService.resetPasswordByStudent(req.getStudentNo(), req.getRealName(), req.getPassword(),
+                req.getConfirmPassword(), req.getCaptchaId(), req.getCaptchaCode());
+        return ApiResponse.success("密码重置成功", null);
     }
 
     // ---------------- 短信登录 ----------------

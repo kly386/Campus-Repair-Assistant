@@ -16,8 +16,10 @@ import java.util.concurrent.ConcurrentHashMap;
 public class AuthCodeService {
 
     private static final long CAPTCHA_TTL_MILLIS = 5 * 60_000L;
+    // 有效期
     private static final long CODE_TTL_MILLIS = 5 * 60_000L;
     private static final long WX_TTL_MILLIS = 3 * 60_000L;
+    //最多错几次
     private static final int MAX_CODE_ATTEMPTS = 5;
     private static final SecureRandom RANDOM = new SecureRandom();
 
