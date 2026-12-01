@@ -26,13 +26,11 @@
                     placeholder="请描述故障现象、发生时间、影响范围，例如：3号宿舍楼302空调不制冷，昨晚开始" />
         </el-form-item>
 
-                <el-form-item label="????" prop="categoryId">
-          <el-select v-model="form.categoryId" placeholder="???????" clearable filterable style="width: 320px">
-            <el-option v-for="c in categories" :key="c.id" :label="c.name" :value="c.id">
-              <div class="cat-option"><span>{{ c.name }}</span><span class="cat-hint">{{ c.hint }}</span></div>
-            </el-option>
+        <el-form-item label="故障类型" prop="categoryId">
+          <el-select v-model="form.categoryId" placeholder="请选择故障类型" clearable style="width: 260px">
+            <el-option v-for="c in categories" :key="c.id" :label="c.name" :value="c.id" />
           </el-select>
-          <span class="field-tip">???/???AI ??????</span>
+          <span class="field-tip">AI 识别后可手动修改</span>
         </el-form-item>
 
         <el-form-item label="现场照片">
@@ -142,14 +140,10 @@ const formRef = ref(null)
 const fileInput = ref(null)
 
 const categories = [
-  { id: 1, name: '????', code: 'WATER_ELECTRIC', hint: '??????????????????' },
-  { id: 2, name: '????', code: 'NETWORK', hint: '????WiFi????????????' },
-  { id: 3, name: '????', code: 'FURNITURE', hint: '??????????????' },
-  { id: 4, name: '????', code: 'APPLIANCE', hint: '?????????????????' },
-  { id: 5, name: '????', code: 'ELECTRIC', hint: '???????????????????' },
-  { id: 6, name: '????', code: 'BATHROOM', hint: '??????????????????' },
-  { id: 7, name: '????', code: 'CIVIL', hint: '?????????????????' },
-  { id: 8, name: '????', code: 'OTHER', hint: '??????????' }
+  { id: 1, name: '水电维修', code: 'WATER_ELECTRIC' },
+  { id: 2, name: '网络故障', code: 'NETWORK' },
+  { id: 3, name: '门窗家具', code: 'FURNITURE' },
+  { id: 4, name: '报修咨询', code: 'OTHER' }
 ]
 
 const defaultForm = () => ({
@@ -439,8 +433,6 @@ onMounted(() => {
 .form-card, .success-card { border: 1px solid #e9edf3; border-radius: 8px; }
 .repair-form :deep(.el-divider__text) { font-size: 13px; color: #606266; }
 .field-tip { margin-left: 12px; font-size: 12px; color: #909399; line-height: 1.5; }
-.cat-option { display: flex; justify-content: space-between; gap: 12px; width: 100%; }
-.cat-hint { color: #909399; font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
 .upload-block { width: 100%; }
 .file-list { margin-top: 10px; padding: 8px 12px; background: #fafbfc; border: 1px solid #ebeef5; border-radius: 6px; }
 .file-item { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
