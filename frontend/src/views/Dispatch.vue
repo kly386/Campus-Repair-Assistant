@@ -2,9 +2,14 @@
   <div class="dispatch">
     <div class="head">
       <h2>调度工作台</h2>
-      <el-button v-permission="'dispatch:auto'" type="primary" :loading="batching" @click="onBatchAssign">
-        一键全部自动派单
-      </el-button>
+      <div class="head-actions">
+        <el-button v-permission="'dispatch:auto'" type="warning" plain :loading="scanningTimeout" @click="onScanTimeout">
+          扫描超时未接单（30分钟）
+        </el-button>
+        <el-button v-permission="'dispatch:auto'" type="primary" :loading="batching" @click="onBatchAssign">
+          一键全部自动派单
+        </el-button>
+      </div>
     </div>
 
     <el-alert v-if="lastBatchSummary" :type="lastBatchSummary.fail === 0 ? 'success' : 'warning'" :closable="false"
@@ -106,13 +111,14 @@
 <script setup>
 import { ref, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
-import { fetchOrdersByStatus, autoAssign, batchAutoAssign, reschedule, fetchAssignments } from '../api/dispatch';
+import { fetchOrdersByStatus, autoAssign, batchAutoAssign, reschedule, fetchAssignments, runTimeoutReassign } from '../api/dispatch';
 import { formatApiError } from '../api/http';
 
 const pending = ref([]);
 const assigned = ref([]);
 const loading = ref(false);
 const batching = ref(false);
+const scanningTimeout = ref(false);
 const assigningId = ref(null);
 const lastBatchSummary = ref(null);
 const rescheduleVisible = ref(false);
@@ -170,6 +176,20 @@ async function onBatchAssign() {
   }
 }
 
+/** 手动触发超时改派扫描（演示用；与每分钟的定时任务走同一个 Service） */
+async function onScanTimeout() {
+  scanningTimeout.value = true;
+  try {
+    const res = await runTimeoutReassign(30);
+    ElMessage.success(`扫描完成：成功改派 ${res.reassigned} 单（阈值 ${res.timeoutMinutes} 分钟）`);
+    await load();
+  } catch (e) {
+    ElMessage.error(formatApiError(e));
+  } finally {
+    scanningTimeout.value = false;
+  }
+}
+
 function openReschedule(row) {
   current.value = row;
   newTime.value = row.appointmentTime || '';
@@ -221,5 +241,9 @@ onMounted(load);
 }
 .head h2 {
   margin-bottom: 0;
+}
+.head-actions {
+  display: flex;
+  gap: 8px;
 }
 </style>
