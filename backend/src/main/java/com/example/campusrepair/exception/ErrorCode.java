@@ -19,6 +19,14 @@ public final class ErrorCode {
     public static final String CODE_TYPE_UNSUPPORTED = "CODE_TYPE_UNSUPPORTED";
     public static final String ACCOUNT_LOCKED = "ACCOUNT_LOCKED";
     public static final String ACCOUNT_DISABLED = "ACCOUNT_DISABLED";
+    public static final String ORDER_STATE_INVALID = "ORDER_STATE_INVALID";
+    public static final String ORDER_VERSION_CONFLICT = "ORDER_VERSION_CONFLICT";
+    public static final String ORDER_IDEMPOTENCY_CONFLICT = "ORDER_IDEMPOTENCY_CONFLICT";
+    public static final String ORDER_ACCESS_DENIED = "ORDER_ACCESS_DENIED";
+    public static final String ORDER_RESULT_REQUIRED = "ORDER_RESULT_REQUIRED";
+    public static final String EVALUATION_ORDER_NOT_COMPLETED = "EVALUATION_ORDER_NOT_COMPLETED";
+    public static final String EVALUATION_ALREADY_EXISTS = "EVALUATION_ALREADY_EXISTS";
+    public static final String EVALUATION_ACCESS_DENIED = "EVALUATION_ACCESS_DENIED";
     public static final String SEND_COOLDOWN = "SEND_COOLDOWN";
     public static final String SEND_IP_LIMITED = "SEND_IP_LIMITED";
     public static final String TOO_MANY_REQUESTS = "TOO_MANY_REQUESTS";

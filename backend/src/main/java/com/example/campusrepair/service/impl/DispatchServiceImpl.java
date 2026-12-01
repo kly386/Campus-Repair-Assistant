@@ -9,6 +9,7 @@ import com.example.campusrepair.repository.UserRepository;
 import com.example.campusrepair.repository.WorkerScheduleRepository;
 import com.example.campusrepair.repository.WorkerSpecialtyRepository;
 import com.example.campusrepair.service.DispatchService;
+import com.example.campusrepair.service.OrderProgressService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -42,6 +43,7 @@ public class DispatchServiceImpl implements DispatchService {
     private final WorkerSpecialtyRepository workerSpecialtyRepository;
     private final AssignmentRepository assignmentRepository;
     private final UserRepository userRepository;
+    private final OrderProgressService orderProgressService;
 
     /** 派单失败即视为终态，不再参与冲突判定的工单状态 */
     private static final List<String> CLOSED_STATUSES = List.of("COMPLETED", "CANCELLED", "REJECTED");
@@ -75,6 +77,9 @@ public class DispatchServiceImpl implements DispatchService {
                 chosen.setIsSuccess(true);
                 // 命中排班负载 +1（失败说明恰好并发饱和，工单已指派但负载记为 0 容忍微小偏差）
                 workerScheduleRepository.incrementCurOrders(c.scheduleId());
+                // 派单也是 SUBMITTED → ASSIGNED 状态变更，必须写入统一进度日志并通知双方
+                orderProgressService.recordAssignment(orderId, c.workerId, c.reason,
+                        "assignment:" + record.getId());
                 break;
             }
             failedRecords.add(record);

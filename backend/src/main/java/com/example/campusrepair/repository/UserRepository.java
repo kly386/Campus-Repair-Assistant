@@ -10,6 +10,8 @@ public interface UserRepository extends JpaRepository<User, Long> {
 
     Optional<User> findByUsernameAndIsDeleted(String username, Integer isDeleted);
 
+    Optional<User> findByStudentNoAndIsDeleted(String studentNo, Integer isDeleted);
+
     Optional<User> findByPhoneAndIsDeleted(String phone, Integer isDeleted);
 
     Optional<User> findByEmailAndIsDeleted(String email, Integer isDeleted);
@@ -19,4 +21,6 @@ public interface UserRepository extends JpaRepository<User, Long> {
     Optional<User> findByIdAndIsDeleted(Long id, Integer isDeleted);
 
     boolean existsByUsername(String username);
+
+    boolean existsByStudentNo(String studentNo);
 }

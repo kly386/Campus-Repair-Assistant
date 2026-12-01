@@ -18,7 +18,7 @@ import java.util.UUID;
 /**
  * JWT 工具类。
  *
- * <p>访问令牌与刷新令牌分离：Token 中只放 userId、会话 ID、jti 和类型，
+ * <p>访问令牌与刷新令牌分离：Token 中只放 userId、session会话 ID、jti 和类型，
  * 权限不写入 Token，而是每次请求从数据库动态加载。这样角色/权限调整后立即生效。
  * 服务端 {@code auth_session} 保存 jti，可主动吊销、刷新令牌轮换并识别旧刷新令牌重放。</p>
  */

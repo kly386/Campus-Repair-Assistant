@@ -111,6 +111,12 @@
             <optional>true</optional>
         </dependency>
 
+        <!-- 流计算（可选）：工单事件发布到 Kafka，供独立 Flink 作业消费；默认关闭 -->
+        <dependency>
+            <groupId>org.apache.kafka</groupId>
+            <artifactId>kafka-clients</artifactId>
+        </dependency>
+
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>

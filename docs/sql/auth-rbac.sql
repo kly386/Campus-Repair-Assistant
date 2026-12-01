@@ -4,22 +4,65 @@
 -- 本脚本为增量脚本，首次升级执行一次；已有 wx_openid 时跳过对应 ALTER
 -- =====================================================================
 USE campus_repair;
+SET NAMES utf8mb4;
 
 -- ---------------------------------------------------------------------
 -- 1. 扩展用户表：邮箱登录、账号状态、全局 Token 版本、最后登录时间
+--    使用 information_schema 判断，脚本可重复执行（兼容 init.sql 已内置字段）
 -- ---------------------------------------------------------------------
-ALTER TABLE `user`
-    ADD COLUMN `email` VARCHAR(100) DEFAULT NULL COMMENT '邮箱(邮箱验证码登录)' AFTER `phone`,
-    ADD COLUMN `wx_openid` VARCHAR(64) DEFAULT NULL COMMENT '微信openid(扫码登录)' AFTER `email`,
-    ADD COLUMN `status` VARCHAR(20) NOT NULL DEFAULT 'ACTIVE'
-        COMMENT '账号状态: ACTIVE/LOCKED/DISABLED' AFTER `wx_openid`,
-    ADD COLUMN `token_version` BIGINT NOT NULL DEFAULT 0
-        COMMENT '全局Token版本(预留一次性吊销)' AFTER `status`,
-    ADD COLUMN `last_login_at` DATETIME DEFAULT NULL COMMENT '最后登录时间' AFTER `room`,
-    ADD UNIQUE KEY `uk_user_email` (`email`),
-    ADD UNIQUE KEY `uk_user_wx_openid` (`wx_openid`),
-    ADD KEY `idx_user_phone` (`phone`),
-    ADD KEY `idx_user_status` (`status`);
+SET @ddl = (SELECT IF(EXISTS(SELECT 1 FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user' AND COLUMN_NAME = 'email'),
+    'SELECT 1',
+    "ALTER TABLE `user` ADD COLUMN `email` VARCHAR(100) DEFAULT NULL COMMENT '邮箱(邮箱验证码登录)' AFTER `phone`"));
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @ddl = (SELECT IF(EXISTS(SELECT 1 FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user' AND COLUMN_NAME = 'wx_openid'),
+    'SELECT 1',
+    "ALTER TABLE `user` ADD COLUMN `wx_openid` VARCHAR(64) DEFAULT NULL COMMENT '微信openid(扫码登录)' AFTER `email`"));
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @ddl = (SELECT IF(EXISTS(SELECT 1 FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user' AND COLUMN_NAME = 'status'),
+    'SELECT 1',
+    "ALTER TABLE `user` ADD COLUMN `status` VARCHAR(20) NOT NULL DEFAULT 'ACTIVE' COMMENT '账号状态: ACTIVE/LOCKED/DISABLED' AFTER `wx_openid`"));
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @ddl = (SELECT IF(EXISTS(SELECT 1 FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user' AND COLUMN_NAME = 'token_version'),
+    'SELECT 1',
+    "ALTER TABLE `user` ADD COLUMN `token_version` BIGINT NOT NULL DEFAULT 0 COMMENT '全局Token版本(预留一次性吊销)' AFTER `status`"));
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @ddl = (SELECT IF(EXISTS(SELECT 1 FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user' AND COLUMN_NAME = 'last_login_at'),
+    'SELECT 1',
+    "ALTER TABLE `user` ADD COLUMN `last_login_at` DATETIME DEFAULT NULL COMMENT '最后登录时间' AFTER `room`"));
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @ddl = (SELECT IF(EXISTS(SELECT 1 FROM information_schema.STATISTICS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user' AND INDEX_NAME = 'uk_user_email'),
+    'SELECT 1',
+    "ALTER TABLE `user` ADD UNIQUE KEY `uk_user_email` (`email`)"));
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @ddl = (SELECT IF(EXISTS(SELECT 1 FROM information_schema.STATISTICS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user' AND INDEX_NAME = 'uk_user_wx_openid'),
+    'SELECT 1',
+    "ALTER TABLE `user` ADD UNIQUE KEY `uk_user_wx_openid` (`wx_openid`)"));
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @ddl = (SELECT IF(EXISTS(SELECT 1 FROM information_schema.STATISTICS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user' AND INDEX_NAME = 'idx_user_phone'),
+    'SELECT 1',
+    "ALTER TABLE `user` ADD KEY `idx_user_phone` (`phone`)"));
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @ddl = (SELECT IF(EXISTS(SELECT 1 FROM information_schema.STATISTICS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user' AND INDEX_NAME = 'idx_user_status'),
+    'SELECT 1',
+    "ALTER TABLE `user` ADD KEY `idx_user_status` (`status`)"));
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 
 -- ---------------------------------------------------------------------
 -- 2. 角色表

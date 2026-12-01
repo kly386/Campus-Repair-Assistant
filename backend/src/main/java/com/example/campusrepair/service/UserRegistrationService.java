@@ -48,4 +48,33 @@ public class UserRegistrationService {
         userRoleRepository.save(userRole);
         return saved;
     }
+
+    /**
+     * 账号密码注册：使用用户自选密码（BCrypt），默认角色由调用方指定（注册为 STUDENT）。
+     */
+    @Transactional
+    public User registerWithPassword(String username, String studentNo, String realName, String rawPassword,
+                                     String roleCode, String phone, String email) {
+        Role role = roleRepository.findByCodeAndIsDeleted(roleCode, 0)
+                .orElseThrow(() -> new IllegalStateException("RBAC 角色未初始化: " + roleCode));
+
+        User user = new User();
+        user.setUsername(username);
+        user.setStudentNo(studentNo);
+        user.setPassword(BCrypt.hashpw(rawPassword, BCrypt.gensalt()));
+        user.setRealName(realName);
+        user.setRole(roleCode);
+        user.setPhone(phone);
+        user.setEmail(email);
+        user.setStatus("ACTIVE");
+        user.setTokenVersion(0L);
+        user.setIsDeleted(0);
+        User saved = userRepository.save(user);
+
+        UserRole userRole = new UserRole();
+        userRole.setUserId(saved.getId());
+        userRole.setRoleId(role.getId());
+        userRoleRepository.save(userRole);
+        return saved;
+    }
 }

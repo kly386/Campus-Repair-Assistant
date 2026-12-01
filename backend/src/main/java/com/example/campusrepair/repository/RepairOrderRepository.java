@@ -1,7 +1,9 @@
 package com.example.campusrepair.repository;
 
 import com.example.campusrepair.entity.RepairOrder;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -9,6 +11,7 @@ import org.springframework.stereotype.Repository;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 报修工单数据访问仓库
@@ -36,6 +39,16 @@ public interface RepairOrderRepository extends JpaRepository<RepairOrder, Long> 
      * @return 工单列表
      */
     List<RepairOrder> findByStatus(String status);
+    /** 状态流转时锁定工单行，避免并发请求同时基于旧状态更新。 */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT o FROM RepairOrder o WHERE o.id = :id AND o.isDeleted = false")
+    Optional<RepairOrder> findByIdForUpdate(@Param("id") Long id);
+
+    /** 管理员进度列表。 */
+    List<RepairOrder> findByIsDeletedFalseOrderByGmtCreateDesc();
+
+    /** 学生本人进度列表。 */
+    List<RepairOrder> findByStudentIdAndIsDeletedFalseOrderByGmtCreateDesc(Long studentId);
 
     /**
      * 原子抢单：仅当工单仍无师傅且为 SUBMITTED 时写入派单结果，
@@ -47,9 +60,10 @@ public interface RepairOrderRepository extends JpaRepository<RepairOrder, Long> 
      * @param assignReason 派单理由
      * @return 影响行数：1 成功，0 竞争失败
      */
-    @Modifying
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("UPDATE RepairOrder o SET o.workerId = :workerId, o.assignScore = :assignScore, " +
-           "o.assignReason = :assignReason, o.status = 'ASSIGNED', o.gmtModified = CURRENT_TIMESTAMP " +
+           "o.assignReason = :assignReason, o.status = 'ASSIGNED', " +
+           "o.version = COALESCE(o.version, 0) + 1, o.gmtModified = CURRENT_TIMESTAMP " +
            "WHERE o.id = :id AND o.workerId IS NULL AND o.status = 'SUBMITTED'")
     int claimOrder(@Param("id") Long id, @Param("workerId") Long workerId,
                    @Param("assignScore") java.math.BigDecimal assignScore,

@@ -5,6 +5,7 @@ import com.example.campusrepair.datasource.Slave;
 import com.example.campusrepair.entity.RepairOrder;
 import com.example.campusrepair.mq.OrderMessage;
 import com.example.campusrepair.mq.OrderMessageQueue;
+import com.example.campusrepair.mq.StreamEventPublisher;
 import com.example.campusrepair.repository.RepairOrderRepository;
 import com.example.campusrepair.service.RepairOrderService;
 import lombok.RequiredArgsConstructor;
@@ -38,6 +39,7 @@ public class RepairOrderServiceImpl implements RepairOrderService {
 
     private final RepairOrderRepository repairOrderRepository;
     private final OrderMessageQueue orderMessageQueue;
+    private final StreamEventPublisher streamEventPublisher;
 
     @Override
     public RepairOrder createOrder(RepairOrder order) {
@@ -71,6 +73,8 @@ public class RepairOrderServiceImpl implements RepairOrderService {
         // 消息队列：提交即发消息立即返回，自动派单由后台消费者异步完成（异步解耦 + 削峰）。
         // 派单失败不影响提交结果，工单仍保留在 SUBMITTED 待派单池，可手动批量派单兜底。
         orderMessageQueue.send(new OrderMessage(OrderMessage.ORDER_SUBMITTED, saved.getId()));
+        // 流计算旁路：发布工单创建事件（默认关闭，失败不影响提交）
+        streamEventPublisher.publishSubmitted(saved);
         return saved;
     }
 

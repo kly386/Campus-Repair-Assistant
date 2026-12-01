@@ -9,6 +9,16 @@ export function loginByPassword(payload) {
   return http.post('/auth/login', payload).then((response) => response.data);
 }
 
+/** 账号密码注册（默认注册为学生角色） */
+export function register(payload) {
+  return http.post('/auth/register', payload).then((response) => response.data);
+}
+
+/** 忘记密码：学号 + 姓名 + 验证码重置密码（学生） */
+export function resetPassword(payload) {
+  return http.post('/auth/reset-password', payload).then((response) => response.data);
+}
+
 export function sendVerificationCode(type, target) {
   return http.post('/auth/code/send', { type, target }).then((response) => response.data);
 }

@@ -29,6 +29,10 @@ public class User {
     @Column(name = "username", nullable = false, unique = true, length = 50)
     private String username;
 
+    /** 学号（学生唯一标识，非学生为空） */
+    @Column(name = "student_no", length = 30)
+    private String studentNo;
+
     /** BCrypt 密码；兼容历史明文，登录成功后自动升级。 */
     @Column(name = "password", nullable = false, length = 100)
     private String password;
