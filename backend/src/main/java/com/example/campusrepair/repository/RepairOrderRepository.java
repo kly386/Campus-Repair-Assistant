@@ -70,6 +70,36 @@ public interface RepairOrderRepository extends JpaRepository<RepairOrder, Long> 
                    @Param("assignReason") String assignReason);
 
     /**
+     * 定时任务扫描：已派单（ASSIGNED）但超过阈值仍未接单的工单。
+     * gmtModified 由 claimOrder 写入派单时刻，师傅接单后会改成 PENDING_ACCEPT 并刷新该字段，
+     * 因此只认 ASSIGNED 状态即可精确表示"派单后一直没点接单"。
+     *
+     * @param deadline 派单时间上界（now - 超时阈值）
+     * @return 超时工单列表，按派单时间从早到晚
+     */
+    @Query("SELECT o FROM RepairOrder o WHERE o.status = 'ASSIGNED' AND o.workerId IS NOT NULL " +
+           "AND o.gmtModified <= :deadline AND o.isDeleted = false ORDER BY o.gmtModified ASC")
+    List<RepairOrder> findTimedOutAssignedOrders(@Param("deadline") LocalDateTime deadline);
+
+    /**
+     * 原子释放超时派单：仅当工单仍是 ASSIGNED、师傅仍是原师傅、且派单时间早于阈值时才归还到待派池。
+     * 多实例集群下两个节点同时跑定时任务，只有一个能 UPDATE 成功（影响行数=1），天然防重复；
+     * clearAutomatically 保证随后调用 autoAssign 时JPA能读到最新状态，而不是一级缓存里的旧对象。
+     *
+     * @param id       工单ID
+     * @param workerId 原师傅ID
+     * @param deadline 派单时间上界
+     * @return 影响行数：1 抢到释放权，0 已被其他节点/操作处理
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE RepairOrder o SET o.workerId = NULL, o.assignScore = NULL, o.assignReason = NULL, " +
+           "o.status = 'SUBMITTED', o.gmtModified = CURRENT_TIMESTAMP " +
+           "WHERE o.id = :id AND o.status = 'ASSIGNED' AND o.workerId = :workerId " +
+           "AND o.gmtModified <= :deadline")
+    int releaseTimedOutAssignment(@Param("id") Long id, @Param("workerId") Long workerId,
+                                  @Param("deadline") LocalDateTime deadline);
+
+    /**
      * 查询师傅在目标时刻 ±1 小时窗口内的活单（冲突检测：维修约 1 小时，重叠即冲突）
      *
      * @param workerId 师傅ID

@@ -3,6 +3,7 @@ import { authState, firstAccessiblePath } from '../auth/session';
 const viewModules = {
   Dashboard: () => import('../views/Dashboard.vue'),
   StreamDashboard: () => import('../views/StreamDashboard.vue'),
+  UserProfile: () => import('../views/Profile.vue'),
   Diagnosis: () => import('../views/Diagnosis.vue'),
   Orders: () => import('../views/Orders.vue'),
   Dispatch: () => import('../views/Dispatch.vue'),

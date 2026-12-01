@@ -133,6 +133,7 @@ import { createOrder, parseRepair } from '../api/orders'
 import { batchUpload, listByOrder, getSignedUrl } from '../api/files'
 import { authState } from '../auth/session'
 import { me } from '../api/auth'
+import { track } from '../utils/track'
 
 const route = useRoute()
 const router = useRouter()
@@ -391,6 +392,8 @@ async function handleSubmit() {
 
     submitted.value = true
     clearHandoff()
+    // 埋点：报修提交成功，用于画像里的「报修高频」标签与点击/转化统计
+    track('click', { targetType: 'order', targetId: newOrderId, page: '/repair' })
     ElMessage.success('提交成功')
   } catch (e) {
     ElMessage.error('提交失败：' + errText(e))

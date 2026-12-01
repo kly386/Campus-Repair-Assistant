@@ -359,12 +359,16 @@ SELECT 'admin', 'admin123', '系统管理员', 'ADMIN'
 WHERE NOT EXISTS (SELECT 1 FROM `user` WHERE `username` = 'admin');
 
 -- 初始故障类别（部分可自助解决）
-INSERT INTO `repair_category` (`name`, `code`, `description`, `is_self_fix`) VALUES
-('水电维修', 'WATER_ELECTRIC', '水龙头、电灯、插座等', 0),
-('网络故障', 'NETWORK', '路由器、校园网连接问题', 1),
-('门窗家具', 'FURNITURE', '门锁、抽屉、床架等', 0),
-('宿舍电器', 'OTHER', '热水器、空调、洗衣机等', 0),
-('报修咨询', 'OTHER', '其他咨询类问题', 1);
+INSERT INTO `repair_category` (`name`, `code`, `description`, `is_self_fix`)
+SELECT s.`name`, s.`code`, s.`description`, s.`is_self_fix`
+FROM (
+    SELECT '水电维修' AS `name`, 'WATER_ELECTRIC' AS `code`, '水龙头、电灯、插座等' AS `description`, 0 AS `is_self_fix` UNION ALL
+    SELECT '网络故障', 'NETWORK', '路由器、校园网连接问题', 1 UNION ALL
+    SELECT '门窗家具', 'FURNITURE', '门锁、抽屉、床架等', 0 UNION ALL
+    SELECT '宿舍电器', 'OTHER', '热水器、空调、洗衣机等', 0 UNION ALL
+    SELECT '报修咨询', 'OTHER', '其他咨询类问题', 1
+) s
+WHERE NOT EXISTS (SELECT 1 FROM `repair_category` c WHERE c.`name` = s.`name`);
 
 -- 系统配置默认值（派单权重、RAG 相似度阈值等）
 INSERT INTO `system_config` (`config_key`, `config_value`, `description`) VALUES

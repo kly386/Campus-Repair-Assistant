@@ -27,3 +27,10 @@ export function reschedule(orderId, appointmentTime) {
 export function fetchAssignments(orderId) {
   return http.get(`/dispatch/orders/${orderId}/assignments`).then((r) => r.data);
 }
+
+/** 手动触发一次"超时未接单改派"扫描，和定时任务调用同一个后端 Service */
+export function runTimeoutReassign(timeoutMinutes = 30) {
+  return http.post('/dispatch/timeout/reassign/run', null, {
+    params: { timeoutMinutes }
+  }).then((r) => r.data);
+}

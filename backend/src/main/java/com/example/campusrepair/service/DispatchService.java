@@ -25,6 +25,24 @@ public interface DispatchService {
     Assignment autoAssign(Long orderId);
 
     /**
+     * 自动派单（可排除指定师傅）。超时改派时排除原师傅，避免释放后又原地派回同一个人。
+     *
+     * @param orderId          工单ID
+     * @param excludedWorkerId 需要排除的师傅ID，null 表示不排除
+     * @return 中选记录；候选不足或竞争失败返回 null
+     */
+    Assignment autoAssign(Long orderId, Long excludedWorkerId);
+
+    /**
+     * 定时任务入口：扫描 ASSIGNED 但超时未接单的工单，释放原派单后重新自动派单。
+     * 单条工单的释放用条件 UPDATE 保证幂等与集群防重；重派失败则留在 SUBMITTED 待派池。
+     *
+     * @param timeoutMinutes 超时阈值（分钟）
+     * @return 成功改派的数量
+     */
+    int reassignTimedOutOrders(int timeoutMinutes);
+
+    /**
      * 对所有待派单（SUBMITTED 且无师傅）工单批量自动派单
      *
      * @return 每张工单的派单结果（value=true 表示成功）
