@@ -3,6 +3,7 @@ package com.example.campusrepair.service.impl;
 import com.example.campusrepair.datasource.Slave;
 import com.example.campusrepair.service.DashboardService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
@@ -22,6 +23,7 @@ import java.util.Map;
  * @Date 2026-11-17
  * @Version 1.0
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class DashboardServiceImpl implements DashboardService {
@@ -31,6 +33,16 @@ public class DashboardServiceImpl implements DashboardService {
     @Override
     @Slave
     public Map<String, Object> overview() {
+        try {
+            return buildOverview();
+        } catch (Exception e) {
+            // 数据表为空或未初始化时，大屏返回全 0 骨架，不能 500
+            log.warn("[DASHBOARD] 统计查询失败（可能数据表为空或未初始化）: {}", e.getMessage());
+            return emptyOverview();
+        }
+    }
+
+    private Map<String, Object> buildOverview() {
         Map<String, Object> data = new LinkedHashMap<>(16);
         data.put("summary", querySummary());
         data.put("statusDistribution", queryGroupCount(
@@ -52,6 +64,33 @@ public class DashboardServiceImpl implements DashboardService {
         data.put("roles", queryGroupCount(
                 "SELECT role AS name, COUNT(*) AS cnt FROM user WHERE is_deleted = 0 GROUP BY role"));
         data.put("files", queryFileSummary());
+        return data;
+    }
+
+    /**
+     * 空数据骨架：所有指标为 0、图表为空数组，保证前端 ECharts 正常渲染
+     *
+     * @return 全 0 的指标 Map
+     */
+    private Map<String, Object> emptyOverview() {
+        Map<String, Object> summary = new LinkedHashMap<>(8);
+        summary.put("total", 0L);
+        summary.put("completed", 0L);
+        summary.put("inProgress", 0L);
+        summary.put("todayNew", 0L);
+        summary.put("monthNew", 0L);
+        summary.put("completedRate", 0.0);
+        summary.put("avgScore", 0.0);
+        Map<String, Object> data = new LinkedHashMap<>(16);
+        data.put("summary", summary);
+        data.put("statusDistribution", new ArrayList<>());
+        data.put("emergencyDistribution", new ArrayList<>());
+        data.put("categoryTop", new ArrayList<>());
+        data.put("buildingTop", new ArrayList<>());
+        data.put("workerTop", new ArrayList<>());
+        data.put("trend", new ArrayList<>());
+        data.put("roles", new ArrayList<>());
+        data.put("files", new LinkedHashMap<String, Object>());
         return data;
     }
 
