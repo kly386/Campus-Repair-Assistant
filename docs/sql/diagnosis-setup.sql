@@ -112,7 +112,7 @@ CREATE TABLE IF NOT EXISTS `ai_usage_log` (
 -- ------------------------------------------------------------
 -- [05/05] 100 条自助诊断知识种子（embedding 由后端运行时重算）
 -- ------------------------------------------------------------
-INSERT INTO `knowledge_base`
+INSERT IGNORE INTO `knowledge_base`
 (`id`,`title`,`keyword`,`question`,`answer`,`category_id`,`source`,`source_order_id`,`helpful`,`review_status`,`embedding`,`is_deleted`)
 VALUES
 (2,_utf8mb4'电热水器不加热',_utf8mb4'热水器,不加热,温控器,加热管',_utf8mb4'电热水器插电后不加热，指示灯亮但不升温怎么办？',_utf8mb4'1.检查温控器档位是否调到最低；2.复位漏电保护开关（按一下复位按钮即可）；3.若仍不加热，多为加热管烧断，需要更换加热管，建议报修师傅处理。

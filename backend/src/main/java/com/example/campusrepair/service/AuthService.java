@@ -45,6 +45,70 @@ public class AuthService {
     private final EmailCodeSender emailSender;
     private final WechatLoginService wechatLoginService;
 
+    // ======================== 0. 账号密码注册 ========================
+
+    /**
+     * 自助注册（账号密码）：校验图形验证码、两次密码一致、用户名与学号唯一后创建 STUDENT 账号。
+     */
+    public void registerByPassword(String username, String studentNo, String realName, String rawPassword,
+                                   String confirmPassword, String captchaId, String captchaCode) {
+        if (!StringUtils.hasText(username) || !StringUtils.hasText(studentNo)
+                || !StringUtils.hasText(realName) || !StringUtils.hasText(rawPassword)) {
+            throw AuthException.badRequest("用户名、学号、姓名和密码不能为空",
+                    ErrorCode.VALIDATION_ERROR, ErrorCode.CHANNEL_AUTH);
+        }
+        if (!rawPassword.equals(confirmPassword)) {
+            throw AuthException.badRequest("两次输入的密码不一致",
+                    ErrorCode.VALIDATION_ERROR, ErrorCode.CHANNEL_AUTH);
+        }
+        if (!authCodeService.verifyCaptcha(captchaId, captchaCode)) {
+            throw AuthException.badRequest("图形验证码错误或已过期",
+                    ErrorCode.CAPTCHA_INVALID, ErrorCode.CHANNEL_AUTH);
+        }
+        String normalized = username.trim();
+        if (userRepository.existsByUsername(normalized)) {
+            throw AuthException.badRequest("用户名已被注册，请更换",
+                    ErrorCode.VALIDATION_ERROR, ErrorCode.CHANNEL_AUTH);
+        }
+        String normalizedStudentNo = studentNo.trim();
+        if (userRepository.existsByStudentNo(normalizedStudentNo)) {
+            throw AuthException.badRequest("该学号已被注册，请核对",
+                    ErrorCode.VALIDATION_ERROR, ErrorCode.CHANNEL_AUTH);
+        }
+        userRegistrationService.registerWithPassword(normalized, normalizedStudentNo, realName.trim(),
+                rawPassword, "STUDENT", null, null);
+    }
+
+    /**
+     * 忘记密码（学生）：学号 + 姓名 + 图形验证码校验身份后重置密码。
+     */
+    public void resetPasswordByStudent(String studentNo, String realName, String rawPassword,
+                                       String confirmPassword, String captchaId, String captchaCode) {
+        if (!StringUtils.hasText(studentNo) || !StringUtils.hasText(realName)) {
+            throw AuthException.badRequest("学号和姓名不能为空",
+                    ErrorCode.VALIDATION_ERROR, ErrorCode.CHANNEL_AUTH);
+        }
+        if (!StringUtils.hasText(rawPassword) || !rawPassword.equals(confirmPassword)) {
+            throw AuthException.badRequest("两次输入的新密码不一致",
+                    ErrorCode.VALIDATION_ERROR, ErrorCode.CHANNEL_AUTH);
+        }
+        if (!authCodeService.verifyCaptcha(captchaId, captchaCode)) {
+            throw AuthException.badRequest("图形验证码错误或已过期",
+                    ErrorCode.CAPTCHA_INVALID, ErrorCode.CHANNEL_AUTH);
+        }
+        User user = userRepository.findByStudentNoAndIsDeleted(studentNo.trim(), 0)
+                .orElseThrow(() -> AuthException.badRequest("学号与姓名不匹配，无法重置",
+                        ErrorCode.VALIDATION_ERROR, ErrorCode.CHANNEL_AUTH));
+        if (!realName.trim().equals(user.getRealName())) {
+            throw AuthException.badRequest("学号与姓名不匹配，无法重置",
+                    ErrorCode.VALIDATION_ERROR, ErrorCode.CHANNEL_AUTH);
+        }
+        user.setPassword(BCrypt.hashpw(rawPassword, BCrypt.gensalt()));
+        // 递增令牌版本，使历史登录会话失效，需重新登录
+        user.setTokenVersion((user.getTokenVersion() == null ? 0L : user.getTokenVersion()) + 1);
+        userRepository.save(user);
+    }
+
     // ======================== 1. 账号密码登录 ========================
 
     public LoginResult loginByPassword(String username, String rawPassword,

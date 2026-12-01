@@ -187,7 +187,7 @@ function getChart(el) {
   return charts[el.__key];
 }
 
-/** 30 秒自动刷新 */
+/** 数据跳动---30 秒自动刷新 */
 let timer;
 onMounted(() => {
   [trendRef, statusRef, emergencyRef, categoryRef, buildingRef, workerRef].forEach(

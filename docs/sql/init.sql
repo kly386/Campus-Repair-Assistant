@@ -1,27 +1,39 @@
 -- 校园快修服务助手 数据库初始化脚本
 -- 数据库：MySQL 8.x
--- 版本：对齐 docs/数据项设计.md v1.4（15 张业务表，遵循《阿里巴巴 Java 开发手册》MySQL 建表规约）
+-- 版本：对齐 docs/数据项设计.md v1.4（17 张业务表，遵循《阿里巴巴 Java 开发手册》MySQL 建表规约）
 -- 说明：执行本脚本前请先创建数据库：CREATE DATABASE campus_repair DEFAULT CHARACTER SET utf8mb4;
 
 USE campus_repair;
+SET NAMES utf8mb4;
 
 -- -----------------------------------------------------
 -- 1. 用户表 user（学生 / 维修师傅 / 管理员）
 -- -----------------------------------------------------
 CREATE TABLE IF NOT EXISTS `user` (
-    `id`           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '用户ID',
-    `username`     VARCHAR(50)  NOT NULL COMMENT '登录名',
-    `password`     VARCHAR(100) NOT NULL COMMENT '密码(BCrypt加密)',
-    `real_name`    VARCHAR(50)  NOT NULL COMMENT '真实姓名',
-    `role`         VARCHAR(20)  NOT NULL COMMENT '角色: STUDENT/WORKER/ADMIN',
-    `phone`        VARCHAR(20)  DEFAULT NULL COMMENT '手机号',
-    `building`     VARCHAR(50)  DEFAULT NULL COMMENT '所在楼栋(学生专用)',
-    `room`         VARCHAR(50)  DEFAULT NULL COMMENT '房间号(学生专用)',
-    `is_deleted`   TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT '是否删除: 0正常/1删除',
-    `gmt_create`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-    `gmt_modified` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `id`             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '用户ID',
+    `username`       VARCHAR(50)  NOT NULL COMMENT '登录名',
+    `student_no`     VARCHAR(30)  DEFAULT NULL COMMENT '学号(学生唯一)',
+    `password`       VARCHAR(100) NOT NULL COMMENT '密码(BCrypt加密)',
+    `real_name`      VARCHAR(50)  NOT NULL COMMENT '真实姓名',
+    `role`           VARCHAR(20)  NOT NULL COMMENT '角色: STUDENT/WORKER/ADMIN',
+    `phone`          VARCHAR(20)  DEFAULT NULL COMMENT '手机号',
+    `email`          VARCHAR(100) DEFAULT NULL COMMENT '邮箱(邮箱验证码登录)',
+    `wx_openid`      VARCHAR(64)  DEFAULT NULL COMMENT '微信openid(扫码登录)',
+    `status`         VARCHAR(20)  NOT NULL DEFAULT 'ACTIVE' COMMENT '账号状态: ACTIVE/LOCKED/DISABLED',
+    `token_version`  BIGINT       NOT NULL DEFAULT 0 COMMENT '全局Token版本(预留一次性吊销)',
+    `building`       VARCHAR(50)  DEFAULT NULL COMMENT '所在楼栋(学生专用)',
+    `room`           VARCHAR(50)  DEFAULT NULL COMMENT '房间号(学生专用)',
+    `last_login_at`  DATETIME     DEFAULT NULL COMMENT '最后登录时间',
+    `is_deleted`     TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT '是否删除: 0正常/1删除',
+    `gmt_create`     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `gmt_modified`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     CONSTRAINT `pk_id` PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_username` (`username`)
+    UNIQUE KEY `uk_username` (`username`),
+    UNIQUE KEY `uk_user_student_no` (`student_no`),
+    UNIQUE KEY `uk_user_email` (`email`),
+    UNIQUE KEY `uk_user_wx_openid` (`wx_openid`),
+    KEY `idx_user_phone` (`phone`),
+    KEY `idx_user_status` (`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户表';
 
 -- -----------------------------------------------------
@@ -56,6 +68,8 @@ CREATE TABLE IF NOT EXISTS `repair_order` (
     `student_id`      BIGINT UNSIGNED NOT NULL COMMENT '报修学生ID',
     `building`        VARCHAR(50)  NOT NULL COMMENT '楼栋',
     `room`            VARCHAR(50)  NOT NULL COMMENT '房间号',
+    `contact_phone`   VARCHAR(20)  DEFAULT NULL COMMENT '联系电话',
+    `backup_phone`    VARCHAR(20)  DEFAULT NULL COMMENT '备用电话',
     `appointment_time` DATETIME    DEFAULT NULL COMMENT '预约上门时间(业务必填)',
     `worker_id`       BIGINT UNSIGNED DEFAULT NULL COMMENT '指派师傅ID(role=WORKER)',
     `status`          VARCHAR(20)  NOT NULL DEFAULT 'SUBMITTED' COMMENT '状态: SUBMITTED/ASSIGNED/ON_THE_WAY/PROCESSING/PENDING_ACCEPT/COMPLETED/CANCELLED/RESCHEDULED',
@@ -195,10 +209,12 @@ CREATE TABLE IF NOT EXISTS `order_status_log` (
     `to_status`    VARCHAR(20)  NOT NULL COMMENT '新状态',
     `operator_id`  BIGINT UNSIGNED DEFAULT NULL COMMENT '操作人ID(系统自动操作时为空)',
     `remark`       VARCHAR(200) DEFAULT NULL COMMENT '备注(如改约原因)',
+    `request_key`  VARCHAR(64)  DEFAULT NULL COMMENT '状态流转幂等键',
     `gmt_create`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '变更时间',
     `gmt_modified` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     CONSTRAINT `pk_id` PRIMARY KEY (`id`),
-    KEY `idx_order` (`order_id`)
+    KEY `idx_order` (`order_id`),
+    UNIQUE KEY `uk_order_request` (`order_id`, `request_key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='工单状态流转日志表';
 
 -- -----------------------------------------------------
@@ -241,7 +257,7 @@ CREATE TABLE IF NOT EXISTS `notification` (
     `id`           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '通知ID',
     `user_id`      BIGINT UNSIGNED NOT NULL COMMENT '接收用户ID(逻辑关联user.id)',
     `order_id`     BIGINT UNSIGNED DEFAULT NULL COMMENT '关联工单ID(逻辑关联repair_order.id)',
-    `type`         VARCHAR(20)  NOT NULL COMMENT '类型: ORDER_STATUS/SYSTEM/REMIND',
+    `type`         VARCHAR(20)  NOT NULL COMMENT '类型: ORDER_STATUS/EVALUATION/SYSTEM/REMIND',
     `title`        VARCHAR(100) NOT NULL COMMENT '标题',
     `content`      VARCHAR(500) DEFAULT NULL COMMENT '内容',
     `is_read`      TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT '是否已读: 1是/0否',
@@ -282,12 +298,65 @@ CREATE TABLE IF NOT EXISTS `system_config` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='系统配置表';
 
 -- -----------------------------------------------------
+-- 16. 文件对象元数据表 file_object（MinIO 文件服务）
+-- -----------------------------------------------------
+CREATE TABLE IF NOT EXISTS `file_object` (
+    `id`           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '文件ID',
+    `file_name`    VARCHAR(255) NOT NULL COMMENT '原始文件名(下载时还原用)',
+    `object_key`   VARCHAR(500) NOT NULL COMMENT '对象键 uploads/{orderId}/{uuid}/{fileName}',
+    `file_size`    BIGINT UNSIGNED DEFAULT NULL COMMENT '文件字节数(分片未合并前为空)',
+    `content_type` VARCHAR(100) DEFAULT NULL COMMENT 'MIME 类型',
+    `md5`          VARCHAR(64)  DEFAULT NULL COMMENT '文件MD5(完整性校验)',
+    `file_type`    VARCHAR(20)  NOT NULL COMMENT '类型: small=小文件/multipart=分片大文件',
+    `order_id`     BIGINT UNSIGNED DEFAULT NULL COMMENT '关联工单ID(半成品分片会话为空)',
+    `upload_id`    VARCHAR(128) DEFAULT NULL COMMENT '分片上传ID(仅大文件)',
+    `gmt_create`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    CONSTRAINT `pk_id` PRIMARY KEY (`id`),
+    KEY `idx_order_id` (`order_id`),
+    KEY `idx_upload_id` (`upload_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='文件对象元数据表';
+
+-- -----------------------------------------------------
+-- 17. AI 调用用量统计表 ai_usage_log
+-- -----------------------------------------------------
+CREATE TABLE IF NOT EXISTS `ai_usage_log` (
+    `id`                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '自增ID',
+    `caller`            VARCHAR(50)  NOT NULL COMMENT '调用方: repair_parse/rag_chat等',
+    `model`             VARCHAR(64)  NOT NULL COMMENT '模型名',
+    `is_mock`           TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT '是否模拟调用: 0真实/1模拟',
+    `success`           TINYINT(1) UNSIGNED NOT NULL DEFAULT 1 COMMENT '是否成功: 0失败/1成功',
+    `prompt_tokens`     INT DEFAULT NULL COMMENT '提示词tokens',
+    `completion_tokens` INT DEFAULT NULL COMMENT '补全tokens',
+    `cost_ms`           INT DEFAULT NULL COMMENT '耗时毫秒',
+    `error_message`     VARCHAR(500) DEFAULT NULL COMMENT '失败原因(成功为空)',
+    `gmt_create`        DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '调用时间',
+    CONSTRAINT `pk_id` PRIMARY KEY (`id`),
+    KEY `idx_ai_caller_time` (`caller`, `gmt_create`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI调用用量统计表';
+
+-- -----------------------------------------------------
+-- 旧库兼容：补齐 repair_order 联系方式字段（新库已在上方建表时包含）
+-- -----------------------------------------------------
+SET @ddl = (SELECT IF(EXISTS(SELECT 1 FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'repair_order' AND COLUMN_NAME = 'contact_phone'),
+    'SELECT 1',
+    "ALTER TABLE `repair_order` ADD COLUMN `contact_phone` VARCHAR(20) DEFAULT NULL COMMENT '联系电话' AFTER `room`"));
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @ddl = (SELECT IF(EXISTS(SELECT 1 FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'repair_order' AND COLUMN_NAME = 'backup_phone'),
+    'SELECT 1',
+    "ALTER TABLE `repair_order` ADD COLUMN `backup_phone` VARCHAR(20) DEFAULT NULL COMMENT '备用电话' AFTER `contact_phone`"));
+PREPARE stmt FROM @ddl; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- -----------------------------------------------------
 -- 初始数据
 -- -----------------------------------------------------
 
--- 默认管理员（密码为占位，正式接入时需 BCrypt 加密）
-INSERT INTO `user` (`username`, `password`, `real_name`, `role`) VALUES
-('admin', 'admin123', '系统管理员', 'ADMIN');
+-- 默认管理员（密码为占位，正式接入时由 auth-seed.sql 覆盖为 BCrypt）
+INSERT INTO `user` (`username`, `password`, `real_name`, `role`)
+SELECT 'admin', 'admin123', '系统管理员', 'ADMIN'
+WHERE NOT EXISTS (SELECT 1 FROM `user` WHERE `username` = 'admin');
 
 -- 初始故障类别（部分可自助解决）
 INSERT INTO `repair_category` (`id`, `name`, `code`, `description`, `is_self_fix`) VALUES
@@ -311,4 +380,7 @@ INSERT INTO `system_config` (`config_key`, `config_value`, `description`) VALUES
 ('dispatch.weight.specialty', '0.6', '派单匹配-专长匹配权重'),
 ('dispatch.weight.distance', '0.3', '派单匹配-就近权重'),
 ('dispatch.weight.load', '0.1', '派单匹配-负载权重'),
-('rag.similarity.threshold', '0.8', 'RAG 检索相似度阈值');
+('rag.similarity.threshold', '0.8', 'RAG 检索相似度阈值')
+ON DUPLICATE KEY UPDATE
+`config_value` = VALUES(`config_value`),
+`description` = VALUES(`description`);

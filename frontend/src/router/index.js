@@ -18,6 +18,8 @@ import {
 
 const routes = [
   { path: '/login', name: 'Login', component: () => import('../views/Login.vue'), meta: { public: true } },
+  { path: '/register', name: 'Register', component: () => import('../views/Register.vue'), meta: { public: true } },
+  { path: '/forgot-password', name: 'ForgotPassword', component: () => import('../views/ForgotPassword.vue'), meta: { public: true } },
   { path: '/', name: 'Layout', component: Layout, meta: { requiresAuth: true } },
   { path: '/403', name: 'Forbidden', component: Forbidden, meta: { requiresAuth: true } },
   { path: '/:pathMatch(.*)*', name: 'NotFound', component: Forbidden }
@@ -56,7 +58,7 @@ export async function rebuildRoutes() {
 
 router.beforeEach(async (to) => {
   const token = getAccessToken();
-  if (to.path === '/login') {
+  if (to.meta.public) {
     if (!token) {return true;}
     try {
       await ensureProfileAndRoutes();

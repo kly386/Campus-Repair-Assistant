@@ -1,6 +1,18 @@
 <template>
-  <router-view />
+  <el-config-provider :message="messageConfig">
+    <router-view />
+  </el-config-provider>
 </template>
+
+<script setup>
+import { ElConfigProvider } from 'element-plus';
+
+// 全局消息提示配置：默认 3 秒偏短，延长到 5 秒并允许手动关闭，错误信息更易读
+const messageConfig = {
+  duration: 5000,
+  showClose: true
+};
+</script>
 
 <style>
 :root {
