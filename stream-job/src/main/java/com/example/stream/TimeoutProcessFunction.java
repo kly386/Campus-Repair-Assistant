@@ -17,6 +17,7 @@ public class TimeoutProcessFunction extends KeyedProcessFunction<Long, OrderEven
     private final long timeoutMs;
     private transient ValueState<OrderEvent> lastEvent;
     private transient ValueState<Long> timerState;
+    private transient ValueState<Long> statusSince;
 
     public TimeoutProcessFunction(long timeoutMs) {
         this.timeoutMs = timeoutMs;
@@ -28,6 +29,8 @@ public class TimeoutProcessFunction extends KeyedProcessFunction<Long, OrderEven
                 new ValueStateDescriptor<>("last-event", OrderEvent.class));
         timerState = getRuntimeContext().getState(
                 new ValueStateDescriptor<>("timer", Long.class));
+        statusSince = getRuntimeContext().getState(
+                new ValueStateDescriptor<>("status-since", Long.class));
     }
 
     @Override
@@ -37,10 +40,15 @@ public class TimeoutProcessFunction extends KeyedProcessFunction<Long, OrderEven
             ctx.timerService().deleteProcessingTimeTimer(oldTimer);
             timerState.clear();
         }
+
+        OrderEvent previous = lastEvent.value();
+        if (previous == null || !sameStatus(previous.toStatus, value.toStatus)) {
+            statusSince.update(ctx.timerService().currentProcessingTime());
+        }
         lastEvent.update(value);
 
         if (isTerminal(value.toStatus)) {
-            lastEvent.clear();
+            clearState();
             return;
         }
         long fireAt = ctx.timerService().currentProcessingTime() + timeoutMs;
@@ -52,12 +60,25 @@ public class TimeoutProcessFunction extends KeyedProcessFunction<Long, OrderEven
     public void onTimer(long timestamp, OnTimerContext ctx, Collector<TimeoutAlert> out) throws Exception {
         OrderEvent event = lastEvent.value();
         if (event == null || isTerminal(event.toStatus)) {
+            clearState();
             return;
         }
-        long stuckMinutes = Math.max(1, timeoutMs / 60_000L);
+        Long since = statusSince.value();
+        long stuckMinutes = since == null
+                ? Math.max(1, timeoutMs / 60_000L)
+                : Math.max(1, (timestamp - since) / 60_000L);
         out.collect(new TimeoutAlert(event.orderId, event.buildingDim(), event.statusDim(), stuckMinutes, timestamp));
+        clearState();
+    }
+
+    private void clearState() throws Exception {
         lastEvent.clear();
         timerState.clear();
+        statusSince.clear();
+    }
+
+    private boolean sameStatus(String left, String right) {
+        return left == null ? right == null : left.equals(right);
     }
 
     private boolean isTerminal(String status) {

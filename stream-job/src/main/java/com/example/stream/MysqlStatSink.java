@@ -48,16 +48,25 @@ public class MysqlStatSink extends RichSinkFunction<StatRow> {
     @Override
     public void invoke(StatRow value, Context context) {
         try {
-            statement.setTimestamp(1, new Timestamp(value.windowStart));
-            statement.setTimestamp(2, new Timestamp(value.windowEnd));
-            statement.setString(3, value.statType);
-            statement.setString(4, value.dimKey == null ? "" : value.dimKey);
-            statement.setLong(5, value.cnt);
-            statement.executeUpdate();
+            write(value);
         } catch (SQLException e) {
             LOG.warn("[STAT-SINK] 写入失败，尝试重连: {}", e.getMessage());
             reconnect();
+            try {
+                write(value);
+            } catch (SQLException retryError) {
+                LOG.warn("[STAT-SINK] 重连后写入仍失败，丢弃本行: {}", retryError.getMessage());
+            }
         }
+    }
+
+    private void write(StatRow value) throws SQLException {
+        statement.setTimestamp(1, new Timestamp(value.windowStart));
+        statement.setTimestamp(2, new Timestamp(value.windowEnd));
+        statement.setString(3, value.statType);
+        statement.setString(4, value.dimKey == null ? "" : value.dimKey);
+        statement.setLong(5, value.cnt);
+        statement.executeUpdate();
     }
 
     private void reconnect() {

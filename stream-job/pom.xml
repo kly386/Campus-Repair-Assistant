@@ -11,9 +11,9 @@
     <description>校园快修实时流计算作业（Flink）</description>
 
     <properties>
-        <maven.compiler.source>17</maven.compiler.source>
-        <maven.compiler.target>17</maven.compiler.target>
+        <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <flink.version>1.18.1</flink.version>
         <kafka.connector.version>3.0.2-1.18</kafka.connector.version>
     </properties>
@@ -64,6 +64,9 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
                 <version>3.11.0</version>
+                <configuration>
+                    <encoding>UTF-8</encoding>
+                </configuration>
             </plugin>
             <!-- 打可执行 fat jar：mvn package 后 java -jar target/stream-job-*.jar -->
             <plugin>

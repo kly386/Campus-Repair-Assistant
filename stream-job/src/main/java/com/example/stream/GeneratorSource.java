@@ -13,6 +13,7 @@ import java.util.Random;
  * 演示用事件源：无需 Kafka，周期性生成随机工单事件，
  * 便于本地直接观察窗口聚合与超时预警。
  */
+@SuppressWarnings("deprecation")
 public class GeneratorSource extends RichSourceFunction<String> {
 
     private static final long serialVersionUID = 1L;

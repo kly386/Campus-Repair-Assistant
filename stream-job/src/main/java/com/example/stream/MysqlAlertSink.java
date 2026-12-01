@@ -47,16 +47,25 @@ public class MysqlAlertSink extends RichSinkFunction<TimeoutAlert> {
     @Override
     public void invoke(TimeoutAlert value, Context context) {
         try {
-            statement.setLong(1, value.orderId);
-            statement.setString(2, value.building);
-            statement.setString(3, value.status);
-            statement.setLong(4, value.stuckMinutes);
-            statement.setTimestamp(5, new Timestamp(value.alertTime));
-            statement.executeUpdate();
+            write(value);
         } catch (SQLException e) {
             LOG.warn("[ALERT-SINK] 写入失败，尝试重连: {}", e.getMessage());
             reconnect();
+            try {
+                write(value);
+            } catch (SQLException retryError) {
+                LOG.warn("[ALERT-SINK] 重连后写入仍失败，丢弃本条预警: {}", retryError.getMessage());
+            }
         }
+    }
+
+    private void write(TimeoutAlert value) throws SQLException {
+        statement.setLong(1, value.orderId);
+        statement.setString(2, value.building);
+        statement.setString(3, value.status);
+        statement.setLong(4, value.stuckMinutes);
+        statement.setTimestamp(5, new Timestamp(value.alertTime));
+        statement.executeUpdate();
     }
 
     private void reconnect() {

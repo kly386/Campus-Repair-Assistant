@@ -22,12 +22,14 @@ import java.util.Map;
  *   <li>kafka：消费后端发布的工单事件，真实业务链路。</li>
  * </ul>
  *
- * 示例：
+ * 运行方式（先打包再运行，详见 README）：
  * <pre>
- *   mvn exec:java "-Dexec.args=--source=generator --window-seconds=10 --timeout-minutes=1"
- *   mvn exec:java "-Dexec.args=--source=kafka --kafka-bootstrap=localhost:9092"
+ *   mvn -q -DskipTests package
+ *   java -jar target/stream-job-0.0.1-SNAPSHOT.jar --source=generator --window-seconds=10 --timeout-minutes=1
+ *   java -jar target/stream-job-0.0.1-SNAPSHOT.jar --source=kafka --kafka-bootstrap=localhost:9092
  * </pre>
  */
+@SuppressWarnings("deprecation")
 public final class StreamJob {
 
     private StreamJob() {
@@ -71,7 +73,11 @@ public final class StreamJob {
             System.out.println("[STREAM-JOB] source=generator intervalMs=" + generatorInterval);
         }
 
-        DataStream<OrderEvent> events = raw.map(new EventParser()).name("parse-json");
+        DataStream<OrderEvent> events = raw
+                .map(new EventParser())
+                .name("parse-json")
+                .filter(event -> event != null)
+                .name("drop-invalid");
 
         // 1) 滚动窗口聚合 -> stream_window_stat
         DataStream<StatRow> stats = events
@@ -87,7 +93,7 @@ public final class StreamJob {
 
                     @Override
                     public Long getKey(OrderEvent event) {
-                        return event.orderId;
+                        return event.orderId == null ? -1L : event.orderId;
                     }
                 })
                 .process(new TimeoutProcessFunction(timeoutMinutes * 60_000L))
