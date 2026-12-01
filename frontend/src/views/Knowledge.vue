@@ -170,10 +170,14 @@ import { formatApiError } from '../api/http';
 
 const STATUS_TEXT = { PENDING: '待审核', APPROVED: '已通过', REJECTED: '已驳回', OFFLINE: '已下线' };
 const CATEGORIES = [
-  { id: 1, name: '水电维修' },
-  { id: 2, name: '网络故障' },
-  { id: 3, name: '门窗家具' },
-  { id: 4, name: '报修咨询' }
+  { id: 1, name: '????' },
+  { id: 2, name: '????' },
+  { id: 3, name: '????' },
+  { id: 4, name: '????' },
+  { id: 5, name: '????' },
+  { id: 6, name: '????' },
+  { id: 7, name: '????' },
+  { id: 8, name: '????' }
 ];
 
 const activeStatus = ref('');
