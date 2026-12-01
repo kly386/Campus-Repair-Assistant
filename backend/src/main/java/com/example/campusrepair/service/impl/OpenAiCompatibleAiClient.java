@@ -123,38 +123,40 @@ public class OpenAiCompatibleAiClient implements AiClient {
     private ChatResponse mockChat(ChatRequest request) {
         long start = System.currentTimeMillis();
         String text = request.userText() == null ? "" : request.userText();
-        // 用户提示词形如 "故障描述：xxx\n候选类别：..."，取出纯描述部分
         String desc = text;
-        int descStart = text.indexOf("故障描述：");
-        int descEnd = text.indexOf("\n候选类别：");
+        int descStart = text.indexOf("?????");
+        int descEnd = text.indexOf("\n?????");
         if (descStart >= 0) {
             desc = descEnd > descStart ? text.substring(descStart + 5, descEnd) : text.substring(descStart + 5);
         }
         String category;
-        if (text.contains("漏水") || text.contains("水龙头") || text.contains("马桶")
-                || text.contains("热水器") || text.contains("空调") || text.contains("插座")
-                || text.contains("灯") || text.contains("电")) {
-            category = "水电维修";
-        } else if (text.contains("网") || text.contains("wifi") || text.contains("WiFi")
-                || text.contains("路由") || text.contains("断网")) {
-            category = "网络故障";
-        } else if (text.contains("门") || text.contains("窗") || text.contains("桌")
-                || text.contains("床") || text.contains("柜") || text.contains("椅")) {
-            category = "门窗家具";
+        String t = desc;
+        if (containsAny(t, "?", "wifi", "WiFi", "??", "??", "??", "??", "???", "???", "???", "??")) {
+            category = "????";
+        } else if (containsAny(t, "?", "??", "??", "??", "??", "??", "??", "??", "??", "???", "???")) {
+            category = "????";
+        } else if (containsAny(t, "??", "??", "???", "???", "???", "????", "???", "??", "??", "??")) {
+            category = "????";
+        } else if (containsAny(t, "??", "???", "???", "???", "???", "??", "??")) {
+            category = "????";
+        } else if (containsAny(t, "??", "??", "?", "?", "??", "??", "?", "??", "??", "???", "???")) {
+            category = "????";
+        } else if (containsAny(t, "?", "??", "??", "????", "??", "??", "??", "????")) {
+            category = "????";
+        } else if (containsAny(t, "??", "???", "??", "??", "??", "??", "??", "??", "??")) {
+            category = "????";
         } else {
-            category = "报修咨询";
+            category = "????";
         }
-        // 紧急度模拟：影响生活的关键词 → HIGH，其余 MEDIUM
         String emergency = "MEDIUM";
-        if (text.contains("漏水") || text.contains("停电") || text.contains("断电")
-                || text.contains("断网") || text.contains("不出水") || text.contains("不出热水")
-                || text.contains("必须") || text.contains("马上") || text.contains("立即")) {
+        if (containsAny(t, "??", "??", "??", "??", "??", "??", "??", "??", "??", "??", "????", "??", "??", "??")) {
             emergency = "HIGH";
+        } else if (containsAny(t, "??", "??", "??", "??")) {
+            emergency = "LOW";
         }
-        // JSON 转义后拼接，标题截 20 字
         String title = desc.length() > 20 ? desc.substring(0, 20) : desc;
         title = title.replace("\\", "\\\\").replace("\"", "\\\"");
-        String content = "{\"title\":\"" + title + "(模拟解析)\",\"category\":\"" + category
+        String content = "{\"title\":\"" + title + "(????)\",\"category\":\"" + category
                 + "\",\"emergency_level\":\"" + emergency + "\",\"building\":null,\"room\":null,\"confidence\":0.42}";
         ChatResponse resp = new ChatResponse(content, 0, 0,
                 System.currentTimeMillis() - start, true);
@@ -163,7 +165,6 @@ public class OpenAiCompatibleAiClient implements AiClient {
         return resp;
     }
 
-    /** 用量落库：失败不影响主流程（捕获后仅记日志） */
     private void logUsage(String caller, String model, boolean success,
                           Integer promptTokens, Integer completionTokens,
                           long costMillis, String error, boolean mock) {
@@ -182,6 +183,14 @@ public class OpenAiCompatibleAiClient implements AiClient {
         } catch (Exception e) {
             log.warn("AI 用量落库失败（不影响主流程）: {}", e.getMessage());
         }
+    }
+
+    private boolean containsAny(String text, String... keywords) {
+        if (text == null) return false;
+        for (String k : keywords) {
+            if (k != null && !k.isBlank() && text.contains(k)) return true;
+        }
+        return false;
     }
 
     private String shorten(String message) {

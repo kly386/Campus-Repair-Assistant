@@ -185,7 +185,7 @@ const STATUS_TAG = {
 };
 const EMERGENCY_TEXT = { LOW: '一般', MEDIUM: '较急', HIGH: '紧急' };
 const EMERGENCY_TAG = { LOW: 'info', MEDIUM: 'warning', HIGH: 'danger' };
-const CATEGORIES = { 1: '水电维修', 2: '网络故障', 3: '门窗家具', 4: '报修咨询' };
+const CATEGORIES = { 1: '????', 2: '????', 3: '????', 4: '????', 5: '????', 6: '????', 7: '????', 8: '????' };
 
 const loading = ref(false);
 const orders = ref([]);
