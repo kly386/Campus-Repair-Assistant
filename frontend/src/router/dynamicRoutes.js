@@ -9,6 +9,7 @@ const viewModules = {
   Dispatch: () => import('../views/Dispatch.vue'),
   Workbench: () => import('../views/Workbench.vue'),
   Schedule: () => import('../views/Schedule.vue'),
+  Category: () => import('../views/Category.vue'),
   Files: () => import('../views/Files.vue'),
   Repair: () => import('../views/Repair.vue'),
   Knowledge: () => import('../views/Knowledge.vue'),
