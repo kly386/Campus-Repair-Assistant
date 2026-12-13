@@ -29,6 +29,8 @@ public class CorsConfig {
                         .allowedOriginPatterns(allowedOrigins)
                         .allowedMethods("GET", "POST", "PUT", "DELETE")
                         .allowedHeaders("*")
+                        // 前端需要读取 traceId，便于报错时直接展示给用户
+                        .exposedHeaders("X-Trace-Id")
                         .allowCredentials(true)
                         .maxAge(3600);
             }

@@ -7,9 +7,12 @@ import com.example.campusrepair.repository.UserRepository;
 import com.example.campusrepair.security.LoginPrincipal;
 import com.example.campusrepair.security.RequirePermission;
 import com.example.campusrepair.service.AccountLockService;
+import com.example.campusrepair.service.ErrorLogService;
 import com.example.campusrepair.service.PermissionService;
 import com.example.campusrepair.service.TokenSessionService;
+import com.example.campusrepair.util.ErrorResponseUtils;
 import com.example.campusrepair.util.JwtUtil;
+import com.example.campusrepair.util.RequestLogUtils;
 import com.example.campusrepair.util.RequestUtils;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.jsonwebtoken.Claims;
@@ -40,6 +43,7 @@ public class AuthInterceptor implements HandlerInterceptor {
     private final AccountLockService accountLockService;
     private final PermissionService permissionService;
     private final UserRepository userRepository;
+    private final ErrorLogService errorLogService;
     private final ObjectMapper objectMapper;
 
     @Override
@@ -60,10 +64,13 @@ public class AuthInterceptor implements HandlerInterceptor {
             LoginPrincipal principal = new LoginPrincipal(user.getId(), user.getUsername(),
                     session.sessionId(), profile.roles(), profile.permissions());
             AuthContext.set(principal);
+            // 供 OperationLogInterceptor 在 afterCompletion 中读取，避免拦截器清理顺序导致取不到操作人
+            request.setAttribute(OperationLogInterceptor.ATTR_USER_ID, principal.userId());
+            request.setAttribute(OperationLogInterceptor.ATTR_USERNAME, principal.username());
             checkPermission(handler, principal);
             return true;
         } catch (AuthException e) {
-            writeError(response, e);
+            writeError(request, response, e);
             return false;
         }
     }
@@ -101,11 +108,19 @@ public class AuthInterceptor implements HandlerInterceptor {
         }
     }
 
-    private void writeError(HttpServletResponse response, AuthException e) throws Exception {
+    private void writeError(HttpServletRequest request, HttpServletResponse response,
+                            AuthException e) throws Exception {
         response.setStatus(e.getStatus().value());
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        // 把真实错误码/提示挂到请求上，操作日志拦截器可直接复用
+        request.setAttribute(RequestLogUtils.ATTR_ERROR_CODE, e.getErrorCode());
+        request.setAttribute(RequestLogUtils.ATTR_ERROR_MESSAGE, e.getMessage());
+        // 401/403 不会进入 GlobalExceptionHandler，必须在这里补记错误日志并带上 traceId。
+        errorLogService.record(e, e.getStatus().value(), e.getErrorCode(), e.getMessage(),
+                ErrorLogService.SOURCE_AUTH, false);
         objectMapper.writeValue(response.getWriter(),
-                ApiResponse.error(e.getCode(), e.getMessage(), e.getData()));
+                ApiResponse.error(e.getCode(), e.getMessage(),
+                        ErrorResponseUtils.build(e.getData(), e.getErrorCode(), e.getChannel(), e.isRetryable())));
     }
 }

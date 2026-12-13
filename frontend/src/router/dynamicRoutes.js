@@ -17,7 +17,11 @@ const viewModules = {
   // 兼容旧库里 menu:knowledge.component = KnowledgeReview 的配置，避免落到占位页
   KnowledgeReview: () => import('../views/Knowledge.vue'),
   Users: () => import('../views/Users.vue'),
-  Roles: () => import('../views/Roles.vue')
+  Roles: () => import('../views/Roles.vue'),
+  ErrorLogs: () => import('../views/ErrorLogs.vue'),
+  OperationLogs: () => import('../views/OperationLogs.vue'),
+  LoginLogs: () => import('../views/LoginLogs.vue'),
+  AuditCenter: () => import('../views/AuditCenter.vue')
 };
 
 let installedRouteNames = [];
