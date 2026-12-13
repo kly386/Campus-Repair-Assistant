@@ -96,6 +96,9 @@
           v-for="hit in result.items"
           :key="hit.id"
           class="result-item"
+          :data-track-type="hit.docType === 'ORDER' ? 'order' : hit.docType === 'KNOWLEDGE' ? 'knowledge' : 'search'"
+          :data-track-id="hit.businessId || hit.id"
+          data-track-page="/search"
           @click="openHit(hit)"
         >
           <div class="result-head">

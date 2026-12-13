@@ -42,8 +42,28 @@
 
     <el-card class="content-card" shadow="never">
       <div class="card-title">
-        为你推荐（按画像召回）
-        <span class="card-sub">点赞 / 收藏 / 分享会被实时计入右侧画像</span>
+        我的交互图
+        <span class="card-sub">近 30 天用户-页面-资源关系，边越粗代表行为权重越高</span>
+      </div>
+      <div class="graph-layout">
+        <div ref="graphRef" v-loading="graphLoading" class="graph-canvas"></div>
+        <div class="graph-side">
+          <div class="graph-side-title">交互 Top 资源</div>
+          <el-empty v-if="!graph.topTargets?.length" description="还没有交互数据" :image-size="56" />
+          <div v-for="target in graph.topTargets" :key="`${target.targetType}:${target.targetId}`"
+               class="top-target">
+            <el-tag size="small" effect="plain">{{ targetLabel(target.targetType) }}</el-tag>
+            <span class="top-target-label">{{ target.label }}</span>
+            <span class="top-target-count">{{ target.count }} 次</span>
+          </div>
+        </div>
+      </div>
+    </el-card>
+
+    <el-card class="content-card" shadow="never">
+      <div class="card-title">
+        为你推荐（画像打分）
+        <span class="card-sub">内容热度 + 你的点击/点赞/收藏/分享 + 类别偏好 + 新鲜度</span>
       </div>
       <el-empty v-if="!recommend.length" description="暂无已审核知识条目" :image-size="72" />
       <div v-else class="rec-grid">
@@ -54,6 +74,15 @@
           @click="onCardClick(item)"
         >
           <div class="rec-title">{{ item.title || item.keyword || '知识条目' }}</div>
+          <div class="rec-meta">
+            <el-tag size="small" type="success" effect="plain">推荐分 {{ item.score }}</el-tag>
+            <span class="rec-reason">{{ item.reason }}</span>
+          </div>
+          <div v-if="item.signals?.length" class="rec-signals">
+            <el-tag v-for="signal in item.signals" :key="signal" size="small" effect="plain" type="info">
+              {{ signal }}
+            </el-tag>
+          </div>
           <div class="rec-question">{{ item.question }}</div>
           <div class="rec-answer">{{ item.answer }}</div>
           <div class="rec-actions" @click.stop>
@@ -100,9 +129,10 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
-import { getMyEvents, getMyProfile, getRecommended } from '../api/profile';
+import * as echarts from 'echarts';
+import { getInteractionGraph, getMyEvents, getMyProfile, getRecommended } from '../api/profile';
 import { getApiErrorInfo } from '../api/http';
 import { track } from '../utils/track';
 
@@ -135,7 +165,13 @@ const recommend = ref([]);
 const liked = reactive(new Set());
 const favorited = reactive(new Set());
 
+const graphRef = ref(null);
+const graphLoading = ref(false);
+const graph = reactive({ nodes: [], edges: [], topTargets: [] });
+
 let timer = null;
+let graphChart = null;
+let graphObserver = null;
 
 const statCards = computed(() => [
   { label: '总事件数', value: profile.eventTotal ?? 0, extra: '所有埋点累计', color: '#409eff' },
@@ -165,7 +201,10 @@ function formatTime(value) {
 }
 
 function targetLabel(type) {
-  const map = { page: '页面', order: '工单', knowledge: '知识条目', repair: '报修' };
+  const map = {
+    user: '用户', page: '页面', order: '工单', knowledge: '知识条目',
+    repair: '报修', search: '搜索'
+  };
   return map[type] || type || '—';
 }
 
@@ -181,12 +220,104 @@ async function loadEvents() {
 async function loadAll() {
   loading.value = true;
   try {
-    await Promise.all([loadProfile(), loadEvents()]);
+    await Promise.all([loadProfile(), loadEvents(), loadGraph()]);
   } catch (err) {
     ElMessage.error('画像加载失败：' + getApiErrorInfo(err).message);
   } finally {
     loading.value = false;
   }
+}
+
+async function loadGraph() {
+  graphLoading.value = true;
+  try {
+    const data = await getInteractionGraph(30);
+    Object.assign(graph, data || {});
+  } catch {
+    Object.assign(graph, { nodes: [], edges: [], topTargets: [] });
+  } finally {
+    graphLoading.value = false;
+    await nextTick();
+    renderGraph();
+  }
+}
+
+/** 用 ECharts 力导向图展示用户-页面-资源关系，边宽代表行为权重 */
+function renderGraph() {
+  if (!graphRef.value) {
+    return;
+  }
+  if (!graphChart) {
+    graphChart = echarts.init(graphRef.value);
+    if (window.ResizeObserver) {
+      graphObserver = new ResizeObserver(() => graphChart?.resize());
+      graphObserver.observe(graphRef.value);
+    }
+  }
+  const nodes = graph.nodes || [];
+  if (!nodes.length) {
+    graphChart.clear();
+    return;
+  }
+  const nameById = new Map(nodes.map((node) => [node.id, node.name]));
+  const categoryIndex = { user: 0, page: 1, knowledge: 2, order: 3, repair: 3 };
+  const nodeData = nodes.map((node) => {
+    const weight = Number(node.weight || 1);
+    return {
+      id: node.id,
+      name: node.name,
+      value: weight,
+      category: categoryIndex[node.category] ?? 4,
+      symbolSize: Math.min(46, 14 + Math.log2(weight + 1) * 7)
+    };
+  });
+  const links = (graph.edges || []).map((edge) => ({
+    source: edge.source,
+    target: edge.target,
+    value: edge.count,
+    lineStyle: {
+      width: Math.min(6, 1 + Math.log2(Number(edge.count || 1) + 1)),
+      opacity: edge.type === 'context' ? 0.28 : 0.55,
+      curveness: 0.08
+    }
+  }));
+  graphChart.setOption({
+    tooltip: {
+      confine: true,
+      formatter: (params) => {
+        if (params.dataType === 'edge') {
+          const from = nameById.get(params.data.source) || params.data.source;
+          const to = nameById.get(params.data.target) || params.data.target;
+          return `${from} → ${to}<br/>交互 ${params.data.value} 次`;
+        }
+        return `${params.name}<br/>行为权重 ${params.value}`;
+      }
+    },
+    legend: {
+      bottom: 0,
+      data: ['用户', '页面', '知识', '工单', '其他'],
+      textStyle: { fontSize: 11 }
+    },
+    series: [{
+      type: 'graph',
+      layout: 'force',
+      roam: true,
+      draggable: true,
+      categories: [{ name: '用户' }, { name: '页面' }, { name: '知识' }, { name: '工单' }, { name: '其他' }],
+      data: nodeData,
+      links,
+      force: { repulsion: 130, edgeLength: [50, 150], gravity: 0.09 },
+      label: {
+        show: true,
+        fontSize: 11,
+        formatter: (params) => (params.name && params.name.length > 14
+          ? `${params.name.slice(0, 14)}…`
+          : params.name)
+      },
+      lineStyle: { color: 'source', opacity: 0.5 },
+      emphasis: { focus: 'adjacency', lineStyle: { width: 4 } }
+    }]
+  }, true);
 }
 
 async function loadRecommend() {
@@ -249,6 +380,10 @@ onBeforeUnmount(() => {
   // 组件卸载必须清理定时器，否则路由切走后仍在轮询
   clearInterval(timer);
   timer = null;
+  graphObserver?.disconnect();
+  graphObserver = null;
+  graphChart?.dispose();
+  graphChart = null;
 });
 </script>
 
@@ -402,6 +537,81 @@ onBeforeUnmount(() => {
   margin-top: 10px;
   display: flex;
   gap: 8px;
+}
+
+.graph-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr);
+  gap: 16px;
+}
+
+.graph-canvas {
+  width: 100%;
+  height: 340px;
+}
+
+.graph-side {
+  border-left: 1px dashed var(--el-border-color-lighter);
+  padding-left: 14px;
+}
+
+.graph-side-title {
+  margin-bottom: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--el-text-color-regular);
+}
+
+.top-target {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px dashed var(--el-border-color-lighter);
+  font-size: 12px;
+}
+
+.top-target-label {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.top-target-count {
+  color: var(--el-text-color-secondary);
+  white-space: nowrap;
+}
+
+.rec-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.rec-reason {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.rec-signals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+@media (max-width: 900px) {
+  .graph-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .graph-side {
+    border-left: none;
+    padding-left: 0;
+  }
 }
 
 .event-table {

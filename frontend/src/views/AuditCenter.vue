@@ -6,6 +6,7 @@
         <p class="page-subtitle">统一查看异常、操作与登录日志概览，按用户 / IP / 时间 / 接口 / 错误码下钻</p>
       </div>
       <div class="header-actions">
+        <el-button v-permission="'menu:system:behavior'" @click="go('/system/behavior')">行为分析</el-button>
         <el-button :loading="loading" @click="loadAll">刷新</el-button>
       </div>
     </div>

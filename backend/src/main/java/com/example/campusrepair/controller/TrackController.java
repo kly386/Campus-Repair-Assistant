@@ -2,18 +2,21 @@ package com.example.campusrepair.controller;
 
 import com.example.campusrepair.config.AuthContext;
 import com.example.campusrepair.dto.ApiResponse;
+import com.example.campusrepair.dto.InteractionGraphView;
+import com.example.campusrepair.dto.RecommendationView;
 import com.example.campusrepair.dto.TrackEventRequest;
 import com.example.campusrepair.dto.UserProfileView;
 import com.example.campusrepair.entity.TrackEvent;
+import com.example.campusrepair.service.BehaviorAnalyticsService;
 import com.example.campusrepair.service.TrackService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.ArrayList;
@@ -38,7 +41,7 @@ public class TrackController {
 
     private final TrackService trackService;
 
-    private final JdbcTemplate jdbcTemplate;
+    private final BehaviorAnalyticsService behaviorAnalyticsService;
 
     /** 埋点上报：页面点击、点赞、收藏、分享、停留时长都走这里 */
     @PostMapping("/track")
@@ -78,32 +81,26 @@ public class TrackController {
     }
 
     /**
-     * 画像驱动的推荐列表（召回雏形）
+     * 当前用户的交互图。
      *
-     * @Description 只做最简单的「已审核知识条目按有用数召回」，用于给点赞/收藏/分享这些
-     *              互动行为提供落点，也是后续在线打分的输入；结果表缺失时返回空列表。
+     * <p>节点为用户、页面与知识/工单资源，边为行为权重；前端用 ECharts graph 渲染，
+     * 也可作为后续图神经网络（GNN）推荐的输入。</p>
+     */
+    @GetMapping("/profile/graph")
+    public ApiResponse<InteractionGraphView> graph(
+            @RequestParam(defaultValue = "30") int days) {
+        return ApiResponse.success(behaviorAnalyticsService.interactionGraph(AuthContext.userId(), days));
+    }
+
+    /**
+     * 画像驱动的推荐列表（可解释规则打分）
+     *
+     * @Description 综合内容热度、个人点击/点赞/收藏/分享、类别偏好与新鲜度排序，
+     *              返回 score 与 reason，便于展示推荐依据，也方便后续替换成 ML/DL 排序。
      */
     @GetMapping("/profile/recommend")
-    public ApiResponse<List<Map<String, Object>>> recommend() {
-        List<Map<String, Object>> list = new ArrayList<>();
-        try {
-            List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                    "SELECT id, title, keyword, question, answer, helpful FROM knowledge_base "
-                            + "WHERE is_deleted = 0 AND review_status = 'APPROVED' "
-                            + "ORDER BY helpful DESC, id DESC LIMIT 6");
-            for (Map<String, Object> row : rows) {
-                Map<String, Object> item = new LinkedHashMap<>(6);
-                item.put("id", row.get("id"));
-                item.put("title", row.get("title"));
-                item.put("keyword", row.get("keyword"));
-                item.put("question", row.get("question"));
-                item.put("answer", row.get("answer"));
-                item.put("helpful", row.get("helpful"));
-                list.add(item);
-            }
-        } catch (Exception e) {
-            log.warn("[TRACK] 推荐知识查询失败（可能知识库为空）: {}", e.getMessage());
-        }
-        return ApiResponse.success(list);
+    public ApiResponse<List<RecommendationView>> recommend(
+            @RequestParam(defaultValue = "8") int limit) {
+        return ApiResponse.success(behaviorAnalyticsService.recommend(AuthContext.userId(), limit));
     }
 }

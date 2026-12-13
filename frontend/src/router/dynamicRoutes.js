@@ -21,7 +21,8 @@ const viewModules = {
   ErrorLogs: () => import('../views/ErrorLogs.vue'),
   OperationLogs: () => import('../views/OperationLogs.vue'),
   LoginLogs: () => import('../views/LoginLogs.vue'),
-  AuditCenter: () => import('../views/AuditCenter.vue')
+  AuditCenter: () => import('../views/AuditCenter.vue'),
+  BehaviorAnalytics: () => import('../views/BehaviorAnalytics.vue')
 };
 
 let installedRouteNames = [];
