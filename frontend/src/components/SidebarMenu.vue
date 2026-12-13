@@ -25,6 +25,7 @@ import {
   Key,
   Menu,
   Reading,
+  Search,
   Setting,
   Suitcase,
   Tickets,
@@ -48,6 +49,7 @@ const iconMap = {
   Tools,
   Collection,
   Reading,
+  Search,
   Van,
   Suitcase,
   DataAnalysis

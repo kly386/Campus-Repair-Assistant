@@ -3,11 +3,14 @@ package com.example.campusrepair.service.impl;
 import com.example.campusrepair.entity.Assignment;
 import com.example.campusrepair.entity.RepairOrder;
 import com.example.campusrepair.entity.WorkerSchedule;
+import com.example.campusrepair.exception.AuthException;
+import com.example.campusrepair.exception.ErrorCode;
 import com.example.campusrepair.repository.AssignmentRepository;
 import com.example.campusrepair.repository.RepairOrderRepository;
 import com.example.campusrepair.repository.UserRepository;
 import com.example.campusrepair.repository.WorkerScheduleRepository;
 import com.example.campusrepair.repository.WorkerSpecialtyRepository;
+import com.example.campusrepair.search.service.SearchSyncService;
 import com.example.campusrepair.service.DispatchService;
 import com.example.campusrepair.service.OrderProgressService;
 import lombok.RequiredArgsConstructor;
@@ -44,6 +47,7 @@ public class DispatchServiceImpl implements DispatchService {
     private final AssignmentRepository assignmentRepository;
     private final UserRepository userRepository;
     private final OrderProgressService orderProgressService;
+    private final SearchSyncService searchSyncService;
 
     /** 派单失败即视为终态，不再参与冲突判定的工单状态 */
     private static final List<String> CLOSED_STATUSES = List.of("COMPLETED", "CANCELLED", "REJECTED");
@@ -60,8 +64,9 @@ public class DispatchServiceImpl implements DispatchService {
         RepairOrder order = repairOrderRepository.findById(orderId)
                 .orElseThrow(() -> new IllegalArgumentException("工单不存在: " + orderId));
         if (order.getWorkerId() != null || !"SUBMITTED".equals(order.getStatus())) {
-            throw new IllegalStateException("工单当前状态不可派单: status=" + order.getStatus()
-                    + ", workerId=" + order.getWorkerId());
+            // 业务校验失败：返回 400 + 明确原因，避免被全局兜底异常处理成 500「服务器开小差了」
+            throw AuthException.badRequest("工单当前状态不可派单: status=" + order.getStatus()
+                    + ", workerId=" + order.getWorkerId(), ErrorCode.ORDER_STATE_INVALID, null);
         }
 
         List<Candidate> candidates = collectCandidates(order, excludedWorkerId);
@@ -75,6 +80,9 @@ public class DispatchServiceImpl implements DispatchService {
             if (claimed == 1) {
                 chosen = record;
                 chosen.setIsSuccess(true);
+                // claimOrder 是 JPQL 批量 UPDATE，不触发 Hibernate 事件；
+                // 事务提交后按主键回查并同步 ES，避免搜索结果里的工单状态停留在 SUBMITTED。
+                searchSyncService.syncOrderAfterCommit(orderId);
                 // 命中排班负载 +1（失败说明恰好并发饱和，工单已指派但负载记为 0 容忍微小偏差）
                 workerScheduleRepository.incrementCurOrders(c.scheduleId());
                 // 派单也是 SUBMITTED → ASSIGNED 状态变更，必须写入统一进度日志并通知双方
@@ -85,8 +93,10 @@ public class DispatchServiceImpl implements DispatchService {
             failedRecords.add(record);
         }
         if (chosen == null) {
-            // 全部候选竞争失败或无候选：抛出让前端提示改约或手工派单
-            throw new IllegalStateException("自动派单失败：候选师傅均不可用或竞争落败，请尝试改约时间或手工派单");
+            // 全部候选竞争失败或无候选：返回 400 提示改约或手工派单，而不是 500
+            throw AuthException.badRequest(
+                    "自动派单失败：候选师傅均不可用或竞争落败，请尝试改约时间或手工派单",
+                    ErrorCode.ORDER_STATE_INVALID, null);
         }
         return chosen;
     }
@@ -118,6 +128,10 @@ public class DispatchServiceImpl implements DispatchService {
                 continue;
             }
             released++;
+
+            // 释放也是 JPQL 批量 UPDATE，同样要在提交后补一次 ES 同步；
+            // 即使后续重派失败，ES 里也应立刻反映“回到 SUBMITTED 待派池”。
+            searchSyncService.syncOrderAfterCommit(order.getId());
 
             // 2) 原师傅没接单，把当初派单时 +1 的排班负载还回去，避免容量被虚占
             Slot oldSlot = toSlot(order.getAppointmentTime());

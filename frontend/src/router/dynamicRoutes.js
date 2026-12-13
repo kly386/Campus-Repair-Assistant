@@ -13,6 +13,7 @@ const viewModules = {
   Files: () => import('../views/Files.vue'),
   Repair: () => import('../views/Repair.vue'),
   Knowledge: () => import('../views/Knowledge.vue'),
+  Search: () => import('../views/Search.vue'),
   // 兼容旧库里 menu:knowledge.component = KnowledgeReview 的配置，避免落到占位页
   KnowledgeReview: () => import('../views/Knowledge.vue'),
   Users: () => import('../views/Users.vue'),
