@@ -1,0 +1,40 @@
+{
+  "name": "knowledge-retrieval-baseline-v1",
+  "description": "阶段三检索测试集基线（30条）。expectedKnowledgeIds 基于 docs/sql/diagnosis-setup.sql 种子ID人工标注；实际评估需在目标库导入种子并调用 POST /api/knowledge/admin/retrieval/test 后统计，本阶段不伪造指标。",
+  "cases": [
+    {"id": "STD-01", "type": "standard", "question": "电热水器插电后不加热怎么办？", "expectedKnowledgeIds": [2]},
+    {"id": "STD-02", "type": "standard", "question": "宿舍路由器亮红灯，全屋断网怎么办？", "expectedKnowledgeIds": [4]},
+    {"id": "STD-03", "type": "standard", "question": "宿舍突然全部断电了怎么办？", "expectedKnowledgeIds": [5]},
+    {"id": "STD-04", "type": "standard", "question": "水龙头关不紧一直滴水怎么办？", "expectedKnowledgeIds": [6]},
+    {"id": "STD-05", "type": "standard", "question": "宿舍门锁钥匙拧不动打不开怎么办？", "expectedKnowledgeIds": [7]},
+    {"id": "STD-06", "type": "standard", "question": "宿舍马桶堵了怎么办？", "expectedKnowledgeIds": [9]},
+    {"id": "STD-07", "type": "standard", "question": "空调开着但不凉快怎么办？", "expectedKnowledgeIds": [35]},
+    {"id": "STD-08", "type": "standard", "question": "手机连上WiFi但网页打不开怎么办？", "expectedKnowledgeIds": [39]},
+    {"id": "STD-09", "type": "standard", "question": "插座摸起来发烫还有塑料焦味怎么办？", "expectedKnowledgeIds": [22]},
+    {"id": "STD-10", "type": "standard", "question": "漏电保护器的复位按钮按不下去怎么办？", "expectedKnowledgeIds": [59]},
+
+    {"id": "COL-01", "type": "colloquial", "question": "洗澡水一会儿烫一会儿凉", "expectedKnowledgeIds": [3]},
+    {"id": "COL-02", "type": "colloquial", "question": "空调吹出来的风不凉", "expectedKnowledgeIds": [35]},
+    {"id": "COL-03", "type": "colloquial", "question": "WiFi连着但是上不了网", "expectedKnowledgeIds": [39]},
+    {"id": "COL-04", "type": "colloquial", "question": "插座有股糊味还有点烫手", "expectedKnowledgeIds": [22]},
+    {"id": "COL-05", "type": "colloquial", "question": "马桶冲完一直哗哗响不停", "expectedKnowledgeIds": [52]},
+    {"id": "COL-06", "type": "colloquial", "question": "宿舍灯一闪一闪的晃眼睛", "expectedKnowledgeIds": [25]},
+    {"id": "COL-07", "type": "colloquial", "question": "门钥匙卡住转不动了", "expectedKnowledgeIds": [7]},
+    {"id": "COL-08", "type": "colloquial", "question": "热水器一直不出热水", "expectedKnowledgeIds": [2, 19]},
+
+    {"id": "FUZ-01", "type": "fuzzy", "question": "宿舍网络不好用", "expectedKnowledgeIds": [4, 39, 42, 43]},
+    {"id": "FUZ-02", "type": "fuzzy", "question": "水有点问题", "expectedKnowledgeIds": [6, 10, 15, 52]},
+    {"id": "FUZ-03", "type": "fuzzy", "question": "电器用不了怎么办", "expectedKnowledgeIds": [5, 21, 23]},
+    {"id": "FUZ-04", "type": "fuzzy", "question": "门好像坏了", "expectedKnowledgeIds": [7, 29, 81]},
+    {"id": "FUZ-05", "type": "fuzzy", "question": "洗澡不太舒服水温不对", "expectedKnowledgeIds": [3, 18]},
+
+    {"id": "TYP-01", "type": "typo", "question": "空掉不制冷怎么办", "expectedKnowledgeIds": [35]},
+    {"id": "TYP-02", "type": "typo", "question": "马桶赌了怎么弄", "expectedKnowledgeIds": [9, 55]},
+    {"id": "TYP-03", "type": "typo", "question": "路由器亮红登断网", "expectedKnowledgeIds": [4]},
+    {"id": "TYP-04", "type": "typo", "question": "热水器跳闸了咋办", "expectedKnowledgeIds": [17]},
+
+    {"id": "SIM-01", "type": "similar", "question": "空调往下滴水", "expectedKnowledgeIds": [36]},
+    {"id": "SIM-02", "type": "similar", "question": "洗手池下面滴水", "expectedKnowledgeIds": [12, 15]},
+    {"id": "SIM-03", "type": "similar", "question": "热水器底下漏水", "expectedKnowledgeIds": [16]}
+  ]
+}
