@@ -29,7 +29,8 @@
         </el-input>
       </div>
 
-      <el-table :data="filteredOrders" v-loading="loading" size="small" class="orders-table">
+      <el-table :data="filteredOrders" v-loading="loading" size="small" class="orders-table"
+                @row-click="onRowClick">
         <el-table-column prop="orderNo" label="工单号" min-width="160" show-overflow-tooltip />
         <el-table-column prop="title" label="故障标题" min-width="140" show-overflow-tooltip />
         <el-table-column label="故障类型" width="110">
@@ -228,6 +229,12 @@ const filteredOrders = computed(() => {
   return list.filter((o) => [o.orderNo, o.title, o.building, o.room, o.contactPhone, o.backupPhone, o.description]
     .some((v) => String(v || '').toLowerCase().includes(kw)));
 });
+
+/** 行点击也计入工单热度；按钮自身已有埋点，避免重复 */
+function onRowClick(row, _column, event) {
+  if (event?.target?.closest?.('button, a, .el-button')) return;
+  track('click', { targetType: 'order', targetId: row.id, page: '/orders' });
+}
 
 function categoryName(id) { return CATEGORIES[id] || (id ? `类别#${id}` : '-'); }
 function emergencyText(v) { return EMERGENCY_TEXT[String(v || '').toUpperCase()] || v || '-'; }

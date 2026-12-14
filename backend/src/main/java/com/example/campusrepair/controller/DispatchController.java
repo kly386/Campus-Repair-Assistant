@@ -54,4 +54,16 @@ public class DispatchController {
     public List<Assignment> assignments(@PathVariable Long orderId) {
         return dispatchService.findAssignments(orderId);
     }
+
+    /**
+     * 手动触发一次"超时未接单改派"扫描（演示/联调用，和定时任务调用的是同一个 Service 方法）。
+     * 例：POST /api/dispatch/timeout/reassign/run?timeoutMinutes=30
+     */
+    @PostMapping("/timeout/reassign/run")
+    @RequirePermission("dispatch:auto")
+    public Map<String, Object> runTimeoutReassign(
+            @RequestParam(defaultValue = "30") int timeoutMinutes) {
+        int reassigned = dispatchService.reassignTimedOutOrders(timeoutMinutes);
+        return Map.of("timeoutMinutes", timeoutMinutes, "reassigned", reassigned);
+    }
 }

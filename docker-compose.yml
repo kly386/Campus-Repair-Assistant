@@ -2,6 +2,13 @@ services:
   mysql:
     image: mysql:8.0
     container_name: campus-repair-mysql
+    # 开启 ROW 格式 binlog：Canal / 内置 binlog CDC 同步 ES 的前提
+    command:
+      - --log-bin=mysql-bin
+      - --server-id=1
+      - --binlog-format=ROW
+      - --binlog-row-image=FULL
+      - --gtid-mode=OFF
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-123456}
       MYSQL_DATABASE: campus_repair
@@ -43,6 +50,8 @@ services:
         condition: service_healthy
       chroma:
         condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
     environment:
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/campus_repair?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
       SPRING_DATASOURCE_USERNAME: ${DB_USERNAME:-root}
@@ -61,8 +70,41 @@ services:
       CHROMA_DIMENSION: ${CHROMA_DIMENSION:-1024}
       RAG_HYBRID_ENABLED: ${RAG_HYBRID_ENABLED:-true}
       RAG_BM25_ENABLED: ${RAG_BM25_ENABLED:-false}
+      # 容器内通过服务名访问 ES；本机直接跑后端时默认 localhost:9200
+      ES_URI: ${ES_URI:-http://elasticsearch:9200}
+      # Canal 同原理 CDC：compose 里的 MySQL 已开 ROW binlog，默认开启用于演示第二种同步方式
+      SEARCH_CANAL_ENABLED: ${SEARCH_CANAL_ENABLED:-true}
+      SEARCH_CANAL_HOST: ${SEARCH_CANAL_HOST:-mysql}
+      SEARCH_CANAL_USERNAME: ${DB_USERNAME:-root}
+      SEARCH_CANAL_PASSWORD: ${MYSQL_ROOT_PASSWORD:-123456}
     ports:
       - "8081:8081"
+
+  # ===== Elasticsearch 8.15（课程要求：全文/联想/高亮/语义/深分页） =====
+  # 单节点 + 关闭安全认证，仅用于本机课程演示；生产必须开启 xpack.security。
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+    container_name: campus-repair-es
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - xpack.security.http.ssl.enabled=false
+      - ES_JAVA_OPTS=-Xms2g -Xmx2g
+      - bootstrap.memory_lock=true
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    mem_limit: 4g
+    ports:
+      - "9200:9200"
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
 
   frontend:
     build: ./frontend
@@ -94,3 +136,4 @@ services:
 volumes:
   mysql-data:
   chroma-data:
+  es-data:

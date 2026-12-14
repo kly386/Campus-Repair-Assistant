@@ -6,19 +6,31 @@ import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 /**
- * 鉴权拦截配置。
+ * 鉴权与操作日志拦截配置。
  *
- * <p>只放行必要的登录入口和扫码轮询；退出、刷新之外的业务接口全部统一经过
- * {@link AuthInterceptor}。刷新接口本身不需要 access Token，但会在控制器内校验 refresh Token。</p>
+ * <p>操作日志拦截器注册在鉴权拦截器之前（order 更小），因此被 401/403 提前拒绝的请求
+ * 也能记录一条操作日志；排除埋点上报与验证码轮询，避免产生大量无意义日志。
+ * 其他业务接口统一经过 {@link AuthInterceptor}，刷新接口本身不需要 access Token，
+ * 但会在控制器内校验 refresh Token。</p>
  */
 @Configuration
 @RequiredArgsConstructor
 public class WebAuthConfig implements WebMvcConfigurer {
 
     private final AuthInterceptor authInterceptor;
+    private final OperationLogInterceptor operationLogInterceptor;
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
+        registry.addInterceptor(operationLogInterceptor)
+                .addPathPatterns("/api/**")
+                .excludePathPatterns(
+                        "/api/track/**",
+                        "/api/auth/captcha",
+                        "/error"
+                )
+                .order(0);
+
         registry.addInterceptor(authInterceptor)
                 .addPathPatterns("/api/**")
                 .excludePathPatterns(
@@ -38,6 +50,7 @@ public class WebAuthConfig implements WebMvcConfigurer {
                         "/api/auth/refresh",
                         "/api/system/node",
                         "/error"
-                );
+                )
+                .order(10);
     }
 }

@@ -19,18 +19,21 @@ import {
   Calendar,
   Collection,
   DataAnalysis,
+  Document,
   FirstAidKit,
   Folder,
   House,
   Key,
   Menu,
   Reading,
+  Search,
   Setting,
   Suitcase,
   Tickets,
   Tools,
   User,
-  Van
+  Van,
+  Warning
 } from '@element-plus/icons-vue';
 
 defineOptions({ name: 'SidebarMenu' });
@@ -48,9 +51,12 @@ const iconMap = {
   Tools,
   Collection,
   Reading,
+  Search,
   Van,
   Suitcase,
-  DataAnalysis
+  DataAnalysis,
+  Warning,
+  Document
 };
 
 function iconOf(name) {
