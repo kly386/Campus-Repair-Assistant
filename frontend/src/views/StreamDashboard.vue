@@ -77,11 +77,26 @@
 
 <script setup>
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import * as echarts from 'echarts';
+import * as echarts from 'echarts/core';
+// 与大屏同一套按需注册，避免全量引入把公共 echarts chunk 撑到 1MB
+import { install as BarChart } from 'echarts/lib/chart/bar/install.js';
+import { install as LineChart } from 'echarts/lib/chart/line/install.js';
+import { install as PieChart } from 'echarts/lib/chart/pie/install.js';
+import { install as GridComponent } from 'echarts/lib/component/grid/install.js';
+import { install as TooltipComponent } from 'echarts/lib/component/tooltip/install.js';
+import { install as LegendComponent } from 'echarts/lib/component/legend/install.js';
+import { install as AxisPointerComponent } from 'echarts/lib/component/axisPointer/install.js';
+import { install as CanvasRenderer } from 'echarts/lib/renderer/installCanvasRenderer.js';
 import { Refresh } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
 import { getStreamOverview } from '../api/stream';
 import { formatApiError } from '../api/http';
+
+echarts.use([
+  BarChart, LineChart, PieChart,
+  GridComponent, TooltipComponent, LegendComponent, AxisPointerComponent,
+  CanvasRenderer
+]);
 
 const STATUS_LABEL = {
   SUBMITTED: '已提交', ASSIGNED: '已派单', ON_THE_WAY: '上门中',
