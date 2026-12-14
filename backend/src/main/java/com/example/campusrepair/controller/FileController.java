@@ -59,13 +59,27 @@ public class FileController {
         return fileStorageService.uploadMultipartChunk(uploadId, chunkIndex, chunk);
     }
 
-    /** 第 3 步：合并分片，返回元数据 */
+    /** 第 3 步：合并分片，返回元数据（md5 由前端整文件增量计算后回传，用于下次秒传） */
     @PostMapping("/multipart/{uploadId}/complete")
     @RequirePermission("file:upload")
     public FileObject completeMultipart(@PathVariable String uploadId,
-                                        @RequestParam(required = false) Long orderId) {
+                                        @RequestParam(required = false) Long orderId,
+                                        @RequestParam(required = false) String md5) {
         assertOrderOwnerIfStudent(orderId);
-        return fileStorageService.completeMultipartUpload(uploadId, orderId);
+        return fileStorageService.completeMultipartUpload(uploadId, orderId, md5);
+    }
+
+    /**
+     * 秒传检测：上传前先问服务端"这个指纹的文件有没有"。
+     * 命中则直接登记一行元数据（复用同一物理对象），前端零字节上传即可完成。
+     */
+    @PostMapping("/instant/check")
+    @RequirePermission("file:upload")
+    public Map<String, Object> checkInstant(@RequestParam String md5,
+                                            @RequestParam(required = false) String fileName,
+                                            @RequestParam(required = false) Long orderId) {
+        assertOrderOwnerIfStudent(orderId);
+        return fileStorageService.checkInstantUpload(md5, fileName, orderId);
     }
 
     /** ---------- 小文件：批量上传 ---------- */

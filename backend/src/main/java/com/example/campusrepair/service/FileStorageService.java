@@ -34,7 +34,19 @@ public interface FileStorageService {
     Map<String, Object> uploadMultipartChunk(String uploadId, int chunkIndex, MultipartFile chunk);
 
     /** 大文件分片上传第三步：通知 OSS 合并分片，并写入元数据 */
-    FileObject completeMultipartUpload(String uploadId, Long orderId);
+    FileObject completeMultipartUpload(String uploadId, Long orderId, String md5);
+
+    /**
+     * 秒传检测：上传前用内容指纹（MD5）判断服务端是否已有同一份文件。
+     * 命中时不再传输文件内容，只追加一行元数据复用同一 objectKey（去重）；
+     * 未命中返回 hit=false，调用方走正常上传。
+     *
+     * @param md5      文件内容指纹（32 位十六进制，非法格式按未命中处理）
+     * @param fileName 本次上传的文件名
+     * @param orderId  关联工单，可为空
+     * @return hit / file / savedBytes
+     */
+    Map<String, Object> checkInstantUpload(String md5, String fileName, Long orderId);
 
     /** 生成私有 Bucket 的临时签名下载 URL（默认 30 分钟有效） */
     Map<String, String> getSignedUrl(Long fileId);

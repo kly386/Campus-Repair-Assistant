@@ -5,6 +5,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 文件对象元数据访问仓库
@@ -32,4 +33,13 @@ public interface FileObjectRepository extends JpaRepository<FileObject, Long> {
      * @return 文件列表
      */
     List<FileObject> findByIdIn(List<Long> ids);
+
+    /**
+     * 按内容指纹查询已落库的文件（秒传判定）。
+     * 只取有实际大小的记录：分片上传 init 阶段预落的行 file_size 为空，不能作为秒传源。
+     *
+     * @param md5 文件内容指纹（32 位十六进制）
+     * @return 最早一条命中记录
+     */
+    Optional<FileObject> findFirstByMd5AndFileSizeIsNotNullOrderByIdAsc(String md5);
 }
