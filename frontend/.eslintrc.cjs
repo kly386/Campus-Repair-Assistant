@@ -32,5 +32,14 @@ module.exports = {
 
     // Vue 前端统一 2 空格缩进（后端 Java 按阿里规约为 4 空格）
     'indent': 'off'
-  }
+  },
+  overrides: [
+    {
+      // 视图文件名与动态路由 component 一一对应，统一为单词命名
+      files: ['src/views/*.vue'],
+      rules: {
+        'vue/multi-word-component-names': 'off'
+      }
+    }
+  ]
 }

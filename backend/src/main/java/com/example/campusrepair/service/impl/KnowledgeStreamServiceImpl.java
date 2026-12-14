@@ -30,11 +30,24 @@ public class KnowledgeStreamServiceImpl implements KnowledgeStreamService {
 
     private final DiagnosisEngine diagnosisEngine;
     private final DiagnosisSessionRepository diagnosisSessionRepository;
+    private final com.example.campusrepair.service.AbortRegistry abortRegistry;
 
     @Override
     public SseEmitter streamAsk(Long userId, String question, String conversationId) {
+        return streamAsk(userId, question, conversationId, null);
+    }
+
+    @Override
+    public SseEmitter streamAsk(Long userId, String question, String conversationId, java.util.List<Long> attachmentIds) {
         SseEmitter emitter = new SseEmitter(EMITTER_TIMEOUT);
-        diagnosisEngine.submit(userId, question, conversationId, new SseEventSink(emitter));
+        final String conv = conversationId;
+        emitter.onTimeout(() -> {
+            abortRegistry.abort(userId, conv);
+            try { emitter.complete(); } catch (Exception ignored) {}
+        });
+        emitter.onError(e -> abortRegistry.abort(userId, conv));
+        // normal completion is triggered by server-side sink.complete(); avoid aborting onCompletion.
+        diagnosisEngine.submit(userId, question, conversationId, attachmentIds, new SseEventSink(emitter));
         return emitter;
     }
 

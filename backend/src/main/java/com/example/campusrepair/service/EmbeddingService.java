@@ -28,4 +28,9 @@ public interface EmbeddingService {
      * @return 与输入等长的列表，第 i 项对应 texts[i]；单条失败该项为 empty
      */
     List<Optional<float[]>> embedBatch(List<String> texts);
+
+    /** 当前 Embedding 模型名（用于检索测试/状态回显） */
+    default String modelName() {
+        return "unknown";
+    }
 }

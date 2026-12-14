@@ -119,4 +119,25 @@ export function installTracker(router) {
       enterAt = 0;
     }
   });
+
+  // 结构化点击采集：业务页面只需在可点击元素上声明
+  // data-track-type="knowledge" data-track-id="12"，无需逐处写 track()。
+  // 用捕获阶段监听，避免被组件内部的 @click.stop 拦截。
+  document.addEventListener('click', (event) => {
+    const element = event.target && event.target.closest
+      ? event.target.closest('[data-track-type]')
+      : null;
+    if (!element) {
+      return;
+    }
+    const targetType = element.getAttribute('data-track-type');
+    if (!targetType) {
+      return;
+    }
+    const rawId = element.getAttribute('data-track-id');
+    // 后端 targetId 是 Long，只上报纯数字，避免类型不匹配
+    const targetId = rawId && /^\d+$/.test(rawId) ? Number(rawId) : null;
+    const page = element.getAttribute('data-track-page') || currentPage || location.pathname;
+    track('click', { targetType, targetId, page });
+  }, true);
 }

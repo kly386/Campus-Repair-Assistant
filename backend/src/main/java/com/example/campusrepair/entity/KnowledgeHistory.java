@@ -7,14 +7,14 @@ import java.time.LocalDateTime;
 /**
  * 知识库历史快照实体
  *
- * @Description 每次编辑/回滚知识条目前，把当时的标题、问题、答案、审核状态
- *              整行拷贝进本表，形成版本链；回滚 = 取历史快照写回主表。
- *              注意：只存内容快照，不建与 KnowledgeBase 的 JPA 关联映射，
+ * @Description 每次编辑/回滚知识条目前，把当时的内容拷贝进本表，形成版本链；
+ *              回滚 = 取历史快照写回主表（含 V2 结构化字段与步骤快照）。
+ *              只存内容快照，不建与 KnowledgeBase 的 JPA 关联映射，
  *              避免 cascade 误删历史（历史必须只增不改）。
  *              对应 knowledge_history 表。
  * @Author 闵娟
  * @Date 2026-11-17
- * @Version 1.0
+ * @Version 2.0
  */
 @Entity
 @Table(name = "knowledge_history")
@@ -48,6 +48,47 @@ public class KnowledgeHistory {
     /** 操作人 ID（逻辑关联 user.id，取自 AuthContext 当前登录人） */
     @Column(name = "operator_id", nullable = false)
     private Long operatorId;
+
+    /** V2 快照：关键词 */
+    @Column(name = "keyword", length = 100)
+    private String keyword;
+
+    /** V2 快照：故障类别 ID */
+    @Column(name = "category_id")
+    private Long categoryId;
+
+    /* ---------- V2 结构化快照（旧快照这些列为 NULL，回滚时保持兼容） ---------- */
+
+    @Column(name = "equipment_type", length = 50)
+    private String equipmentType;
+
+    @Column(name = "fault_type", length = 80)
+    private String faultType;
+
+    @Column(name = "symptom", columnDefinition = "TEXT")
+    private String symptom;
+
+    @Column(name = "synonyms", columnDefinition = "JSON")
+    private String synonyms;
+
+    @Column(name = "possible_causes", columnDefinition = "JSON")
+    private String possibleCauses;
+
+    @Column(name = "safety_level", length = 20)
+    private String safetyLevel;
+
+    @Column(name = "self_check_allowed")
+    private Boolean selfCheckAllowed;
+
+    @Column(name = "report_condition", columnDefinition = "TEXT")
+    private String reportCondition;
+
+    @Column(name = "content_version")
+    private Integer contentVersion;
+
+    /** 步骤快照（JSON 数组），回滚时恢复 knowledge_step */
+    @Column(name = "steps_json", columnDefinition = "JSON")
+    private String stepsJson;
 
     @Column(name = "gmt_create")
     private LocalDateTime gmtCreate;

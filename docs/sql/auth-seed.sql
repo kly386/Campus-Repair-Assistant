@@ -21,6 +21,7 @@ INSERT INTO `permission`
 (4,  'menu:diagnosis',       '自助诊断',     'MENU', NULL, '/diagnosis', 'Diagnosis', NULL, NULL, 'FirstAidKit', 4),
 (5,  'menu:files',           '文件中心',     'MENU', NULL, '/files',     'Files',     '/api/files', 'GET', 'Folder', 5),
 (9,  'menu:repair',          '智能报修',     'MENU', NULL, '/repair',    'Repair',    '/api/orders', 'POST', 'Tools', 0),
+(10, 'menu:search',          '全站搜索',     'MENU', NULL, '/search',    'Search',    '/api/search', 'GET', 'Search', 5),
 (6,  'menu:system',          '系统管理',     'MENU', NULL, '/system',    'Layout',    NULL, NULL, 'Setting', 6),
 (7,  'menu:system:user',     '用户权限',     'MENU', 6,    '/system/users', 'Users',  '/api/admin', 'GET', 'User', 1),
 (8,  'menu:system:role',     '角色权限',     'MENU', 6,    '/system/roles', 'Roles',  '/api/admin/roles', 'GET', 'Key', 2),
@@ -48,6 +49,16 @@ ON DUPLICATE KEY UPDATE
 `route_path`=VALUES(`route_path`), `component`=VALUES(`component`),
 `api_path`=VALUES(`api_path`), `http_method`=VALUES(`http_method`), `sort_no`=VALUES(`sort_no`);
 
+-- 搜索运维接口权限：不写死 id，避免与 dispatch-patch.sql 等增量脚本的 id 冲突
+INSERT INTO `permission`
+(`code`, `name`, `type`, `parent_id`, `route_path`, `component`, `api_path`, `http_method`, `icon`, `sort_no`)
+VALUES
+('search:manage', '搜索运维', 'API', NULL, NULL, NULL, '/api/search/admin/**', NULL, NULL, 41)
+ON DUPLICATE KEY UPDATE
+`name`=VALUES(`name`), `type`=VALUES(`type`), `parent_id`=VALUES(`parent_id`),
+`route_path`=VALUES(`route_path`), `component`=VALUES(`component`),
+`api_path`=VALUES(`api_path`), `http_method`=VALUES(`http_method`), `sort_no`=VALUES(`sort_no`);
+
 -- 演示账号（BCrypt）
 INSERT INTO `user`
 (`username`, `password`, `real_name`, `role`, `phone`, `email`, `status`, `is_deleted`) VALUES
@@ -60,9 +71,14 @@ ON DUPLICATE KEY UPDATE
 
 -- 角色权限
 INSERT IGNORE INTO `role_permission` (`role_id`, `permission_id`) VALUES
-(1, 40),
-(2, 1), (2, 2), (2, 4), (2, 5), (2, 9), (2, 11), (2, 12), (2, 21), (2, 22), (2, 15), (2, 16),
-(3, 1), (3, 2), (3, 3), (3, 5), (3, 12), (3, 13), (3, 22), (3, 15);
+(1, 40), (1, 10),
+(2, 1), (2, 2), (2, 4), (2, 5), (2, 9), (2, 10), (2, 11), (2, 12), (2, 21), (2, 22), (2, 15), (2, 16),
+(3, 1), (3, 2), (3, 3), (3, 5), (3, 10), (3, 12), (3, 13), (3, 22), (3, 15);
+
+-- search:manage 按 code 关联授权，避免依赖可能变化的权限 id
+INSERT IGNORE INTO `role_permission` (`role_id`, `permission_id`)
+SELECT r.id, p.id FROM `role` r JOIN `permission` p ON p.code = 'search:manage'
+WHERE r.code = 'ADMIN';
 
 -- 用户角色（按用户名关联，已存在则忽略）
 INSERT IGNORE INTO `user_role` (`user_id`, `role_id`)

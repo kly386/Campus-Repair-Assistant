@@ -1,11 +1,15 @@
 package com.example.campusrepair.websocket;
 
+import com.example.campusrepair.exception.AuthException;
 import com.example.campusrepair.service.AbortRegistry;
 import com.example.campusrepair.service.KnowledgeService;
+import com.example.campusrepair.service.TokenSessionService;
 import com.example.campusrepair.service.impl.DiagnosisEngine;
 import com.example.campusrepair.service.impl.WebSocketEventSink;
+import com.example.campusrepair.util.JwtUtil;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.jsonwebtoken.Claims;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -18,17 +22,13 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * /ws/diagnosis 消息处理器
+ * /ws/diagnosis message handler.
  *
- * @Description 上行消息：
+ * Client messages:
  *   {"type":"ask","question":"...","conversationId":"..."}
  *   {"type":"feedback","sessionId":123,"solved":false}
- * 下行消息：meta / delta / done / error / feedback_ack，统一包成
- *   {"type":...,"data":{...}}
- * Handler 只做消息路由，诊断业务全部交给 DiagnosisEngine。
- * @Author 闵娟
- * @Date 2026-11-23
- * @Version 1.0
+ *   {"type":"abort","conversationId":"..."}
+ * Server messages: {"type":"...","data":{...}}
  */
 @Slf4j
 @Component
@@ -39,10 +39,15 @@ public class DiagnosisWebSocketHandler extends TextWebSocketHandler {
     private final KnowledgeService knowledgeService;
     private final AbortRegistry abortRegistry;
     private final ObjectMapper objectMapper;
+    private final JwtUtil jwtUtil;
+    private final TokenSessionService tokenSessionService;
+
+    // per-WS-session active conversationIds, so close only aborts this connection's tasks
+    private final java.util.concurrent.ConcurrentHashMap<String, java.util.Set<String>> sessionConversations = new java.util.concurrent.ConcurrentHashMap<>();
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
-        log.info("WS 诊断连接建立 session={} userId={}", session.getId(), userId(session));
+        log.info("WS connected session={} userId={}", session.getId(), userId(session));
     }
 
     @Override
@@ -52,14 +57,28 @@ public class DiagnosisWebSocketHandler extends TextWebSocketHandler {
         try {
             node = objectMapper.readTree(message.getPayload());
         } catch (Exception e) {
-            sink.emit("error", Map.of("message", "消息格式错误"));
+            sink.emit("error", Map.of("message", "Invalid message format"));
             return;
         }
 
         String type = node.path("type").asText("");
         Long userId = userId(session);
         if (userId == null) {
-            sink.emit("error", Map.of("message", "登录已失效，请重新登录"));
+            sink.emit("error", Map.of("message", "Login expired, please sign in again"));
+            return;
+        }
+
+        // P1-6: continued auth/permission check on each message (session may be revoked after handshake)
+        try {
+            validateSession(session, userId);
+        } catch (AuthException e) {
+            sink.emit("error", Map.of("message", e.getMessage() == null ? "Login expired, please sign in again" : e.getMessage()));
+            try { session.close(CloseStatus.NOT_ACCEPTABLE.withReason("auth")); } catch (Exception ignored) {}
+            return;
+        } catch (Exception e) {
+            log.warn("WS auth recheck failed session={}: {}", session.getId(), e.getMessage());
+            sink.emit("error", Map.of("message", "Login expired, please sign in again"));
+            try { session.close(CloseStatus.NOT_ACCEPTABLE.withReason("auth")); } catch (Exception ignored) {}
             return;
         }
 
@@ -68,19 +87,37 @@ public class DiagnosisWebSocketHandler extends TextWebSocketHandler {
                 case "ask" -> {
                     String question = node.path("question").asText("");
                     String conversationId = node.path("conversationId").asText(null);
-                    diagnosisEngine.submit(userId, question, conversationId, sink);
+                    java.util.List<Long> attachmentIds = parseLongList(node.path("attachmentIds"));
+                    trackConversation(session, conversationId);
+                    diagnosisEngine.submit(userId, question, conversationId, attachmentIds, sink);
                 }
                 case "feedback" -> handleFeedback(sink, node, userId);
                 case "abort" -> {
                     String conversationId = node.path("conversationId").asText(null);
                     abortRegistry.abort(userId, conversationId);
-                    log.info("WS 收到中止请求 userId={} conversationId={}", userId, conversationId);
+                    log.info("WS abort requested userId={} conversationId={}", userId, conversationId);
                 }
-                default -> sink.emit("error", Map.of("message", "不支持的消息类型：" + type));
+                default -> sink.emit("error", Map.of("message", "Unsupported message type: " + type));
             }
         } catch (Exception e) {
-            log.warn("WS 消息处理失败 type={}: {}", type, e.getMessage());
-            sink.emit("error", Map.of("message", "服务暂时不可用，请稍后再试"));
+            log.warn("WS message handling failed type={}: {}", type, e.getMessage());
+            sink.emit("error", Map.of("message", "Service temporarily unavailable, please try again later"));
+        }
+    }
+
+    private void validateSession(WebSocketSession session, Long expectedUserId) {
+        Object tokenObj = session.getAttributes().get(DiagnosisHandshakeInterceptor.ATTR_ACCESS_TOKEN);
+        Object fpObj = session.getAttributes().get(DiagnosisHandshakeInterceptor.ATTR_CLIENT_FP);
+        if (!(tokenObj instanceof String token) || token.isBlank() || !(fpObj instanceof String fp) || fp.isBlank()) {
+            throw AuthException.unauthorized("Login expired, please sign in again");
+        }
+        Claims claims = jwtUtil.parse(token);
+        if (claims == null) {
+            throw AuthException.unauthorized("Login expired, please sign in again");
+        }
+        TokenSessionService.CurrentSession current = tokenSessionService.validateAccess(claims, fp);
+        if (current == null || current.userId() == null || !current.userId().equals(expectedUserId)) {
+            throw AuthException.unauthorized("Login expired, please sign in again");
         }
     }
 
@@ -92,7 +129,7 @@ public class DiagnosisWebSocketHandler extends TextWebSocketHandler {
         data.put("solved", solved);
         if (sessionId == null) {
             data.put("ok", false);
-            data.put("message", "会话 ID 缺失");
+            data.put("message", "sessionId is required");
             sink.emit("feedback_ack", data);
             return;
         }
@@ -100,33 +137,66 @@ public class DiagnosisWebSocketHandler extends TextWebSocketHandler {
             knowledgeService.markSolved(sessionId, userId, solved);
             data.put("ok", true);
         } catch (Exception e) {
-            log.warn("WS 反馈失败 sessionId={}: {}", sessionId, e.getMessage());
+            log.warn("WS feedback failed sessionId={}: {}", sessionId, e.getMessage());
             data.put("ok", false);
-            data.put("message", "反馈失败，请重试");
+            data.put("message", "Feedback failed, please retry");
         }
         sink.emit("feedback_ack", data);
     }
 
     @Override
     public void handleTransportError(WebSocketSession session, Throwable exception) {
-        log.warn("WS 诊断连接传输异常 session={}: {}", session.getId(), exception.getMessage());
+        log.warn("WS transport error session={}: {}", session.getId(), exception.getMessage());
         try {
             session.close(CloseStatus.SERVER_ERROR);
         } catch (Exception ignored) {
-            // 连接已断，忽略
+            // connection already closed
         }
     }
 
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
-        log.info("WS 诊断连接关闭 session={} status={}", session.getId(), status);
-        // 浏览器断开后中止该用户全部运行中的任务，避免继续消耗大模型 token
-        abortRegistry.abortAllByUser(userId(session));
+        log.info("WS closed session={} status={}", session.getId(), status);
+        // Only abort tasks started by this connection to avoid cross-tab interference.
+        Long uid = userId(session);
+        java.util.Set<String> convs = sessionConversations.remove(session.getId());
+        if (convs != null && uid != null) {
+            for (String conv : convs) {
+                abortRegistry.abort(uid, "__NULL__".equals(conv) ? null : conv);
+            }
+        }
+        // Untracked legacy tasks are not force-killed here to avoid cross-tab side effects.
     }
 
     @Override
     public boolean supportsPartialMessages() {
         return false;
+    }
+
+    private void trackConversation(WebSocketSession session, String conversationId) {
+        if (session == null) return;
+        String sid = session.getId();
+        if (sid == null) return;
+        sessionConversations.computeIfAbsent(sid, k -> java.util.concurrent.ConcurrentHashMap.newKeySet());
+        if (conversationId != null && !conversationId.isBlank()) {
+            sessionConversations.get(sid).add(conversationId);
+        } else {
+            // null/blank conversationId can't be mapped precisely; track sentinel for best-effort
+            sessionConversations.get(sid).add("__NULL__");
+        }
+    }
+
+    private java.util.List<Long> parseLongList(JsonNode node) {
+        if (node == null || !node.isArray()) return null;
+        java.util.List<Long> ids = new java.util.ArrayList<>();
+        for (JsonNode n : node) {
+            if (n == null || n.isNull()) continue;
+            if (n.isNumber()) ids.add(n.asLong());
+            else if (n.isTextual()) {
+                try { ids.add(Long.parseLong(n.asText().trim())); } catch (Exception ignored) {}
+            }
+        }
+        return ids.isEmpty() ? null : ids;
     }
 
     private Long userId(WebSocketSession session) {
