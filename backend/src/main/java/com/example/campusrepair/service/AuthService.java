@@ -191,7 +191,7 @@ public class AuthService {
 
     public LoginResult loginBySms(String phone, String code, ClientInfo client) {
         validatePhone(phone);
-        User user = userRepository.findByPhoneAndIsDeleted(phone, 0).orElse(null);
+        User user = findByPhoneWithBlindIndex(phone);
         if (user != null) {
             accountLockService.assertLoginAllowed(user);
         }
@@ -224,7 +224,7 @@ throw AuthException.unauthorized("验证码错误或已过期", ErrorCode.CODE_I
     public LoginResult loginByEmail(String email, String code, ClientInfo client) {
         validateEmail(email);
         String normalized = email.trim().toLowerCase();
-        User user = userRepository.findByEmailAndIsDeleted(normalized, 0).orElse(null);
+        User user = findByEmailWithBlindIndex(normalized);
         if (user != null) {
             accountLockService.assertLoginAllowed(user);
         }
@@ -250,13 +250,46 @@ throw AuthException.unauthorized("验证码错误或已过期", ErrorCode.CODE_I
         if (!StringUtils.hasText(openid)) {
             throw AuthException.badRequest("二维码未确认、已过期或已被使用");
         }
-        User user = userRepository.findByWxOpenidAndIsDeleted(openid, 0).orElse(null);
+        User user = findByWxOpenidWithBlindIndex(openid);
         if (user != null) {
             accountLockService.assertLoginAllowed(user);
         }
         User resolved = user != null ? user : userRegistrationService.register(
                 "wx_" + randomSuffix(), "微信用户", "STUDENT", null, null, openid);
         return completeLogin(resolved, "WECHAT", client);
+    }
+
+    private User findByPhoneWithBlindIndex(String phone) {
+        String hash = com.example.campusrepair.security.BlindIndexUtil.hmac(phone.trim());
+        if (hash != null) {
+            var byHash = userRepository.findByPhoneHashAndIsDeleted(hash, 0);
+            if (byHash.isPresent()) {
+                return byHash.get();
+            }
+        }
+        return userRepository.findByPhoneAndIsDeleted(phone, 0).orElse(null);
+    }
+
+    private User findByEmailWithBlindIndex(String normalizedEmail) {
+        String hash = com.example.campusrepair.security.BlindIndexUtil.hmac(normalizedEmail.trim().toLowerCase());
+        if (hash != null) {
+            var byHash = userRepository.findByEmailHashAndIsDeleted(hash, 0);
+            if (byHash.isPresent()) {
+                return byHash.get();
+            }
+        }
+        return userRepository.findByEmailAndIsDeleted(normalizedEmail, 0).orElse(null);
+    }
+
+    private User findByWxOpenidWithBlindIndex(String openid) {
+        String hash = com.example.campusrepair.security.BlindIndexUtil.hmac(openid.trim());
+        if (hash != null) {
+            var byHash = userRepository.findByWxHashAndIsDeleted(hash, 0);
+            if (byHash.isPresent()) {
+                return byHash.get();
+            }
+        }
+        return userRepository.findByWxOpenidAndIsDeleted(openid, 0).orElse(null);
     }
 
     // ======================== 5. 刷新与退出 ========================

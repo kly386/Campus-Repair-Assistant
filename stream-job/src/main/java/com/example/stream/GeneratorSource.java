@@ -10,8 +10,10 @@ import java.util.Map;
 import java.util.Random;
 
 /**
+ * 假数据生成器
  * 演示用事件源：无需 Kafka，周期性生成随机工单事件，
  * 便于本地直接观察窗口聚合与超时预警。
+ * 演示使用：假数据
  */
 @SuppressWarnings("deprecation")
 public class GeneratorSource extends RichSourceFunction<String> {
@@ -34,14 +36,14 @@ public class GeneratorSource extends RichSourceFunction<String> {
     @Override
     public void run(SourceContext<String> ctx) throws Exception {
         Random random = new Random();
-        while (running) {
-            long orderId = 1000 + random.nextInt(40);
+        while (running) {  //一直循环永远不停止
+            long orderId = 1000 + random.nextInt(40);  //随机一个工单号 40个号码 便于理解卡住
             Map<String, Object> event = new LinkedHashMap<>();
             event.put("eventId", java.util.UUID.randomUUID().toString());
             event.put("eventType", "GENERATOR");
             event.put("orderId", orderId);
             event.put("fromStatus", null);
-            event.put("toStatus", randomStatus(random));
+            event.put("toStatus", randomStatus(random));  //随机状态（95%概率非终结  5%概率终结  便于理解预警）
             event.put("building", BUILDINGS[random.nextInt(BUILDINGS.length)]);
             int categoryId = random.nextInt(CATEGORIES.length);
             event.put("categoryId", categoryId);
@@ -50,8 +52,8 @@ public class GeneratorSource extends RichSourceFunction<String> {
             event.put("workerId", null);
             event.put("studentId", (long) random.nextInt(100));
             event.put("eventTime", LocalDateTime.now().format(TIME_FMT));
-            ctx.collect(MAPPER.writeValueAsString(event));
-            Thread.sleep(intervalMs);
+            ctx.collect(MAPPER.writeValueAsString(event)); //把事件发出去
+            Thread.sleep(intervalMs);  //等800ms再来一条
         }
     }
 

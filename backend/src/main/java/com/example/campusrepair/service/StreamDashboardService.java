@@ -11,6 +11,7 @@ import java.util.Map;
  * @Date 2026-11-30
  * @Version 1.0
  */
+//接口定义：只申明了一个方法
 public interface StreamDashboardService {
 
     /**

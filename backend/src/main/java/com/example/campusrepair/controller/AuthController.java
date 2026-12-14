@@ -36,6 +36,7 @@ import java.util.UUID;
  * <p>支持账号密码、Spug 短信、邮箱验证码、微信扫码四种方式。密码登录强制图形验证码；
  * 所有登录入口按 IP 限流，短信/邮箱发送再按目标账号 60 秒冷却。</p>
  */
+@com.example.campusrepair.security.DecryptRequestBody
 @RestController
 @RequestMapping("/api/auth")
 @RequiredArgsConstructor
@@ -81,7 +82,8 @@ public class AuthController {
     // ---------------- 账号密码登录 ----------------
 
     @PostMapping("/login")
-    public ApiResponse<LoginResult> login(@Valid @RequestBody PasswordLoginRequest req,
+    public ApiResponse<LoginResult> login(@com.example.campusrepair.security.DecryptRequestBody
+                                          @Valid @RequestBody PasswordLoginRequest req,
                                           HttpServletRequest request) {
         ClientInfo client = RequestUtils.clientInfo(request);
         rateLimitService.checkLogin(client.ip());

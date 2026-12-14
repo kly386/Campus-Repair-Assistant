@@ -96,14 +96,14 @@ import { logout } from '../api/auth';
 import { fetchNotifications, markAllNotificationsRead, markNotificationRead } from '../api/notifications';
 import { formatApiError } from '../api/http';
 import { authState, clearSession } from '../auth/session';
-import { resetDynamicRoutes } from '../router/dynamicRoutes';
+import { menusWithBuiltinFallback, resetDynamicRoutes } from '../router/dynamicRoutes';
 
 const route = useRoute();
 const router = useRouter();
-const menus = computed(() => authState.menus || []);
+const menus = computed(() => menusWithBuiltinFallback(authState.menus));
 const user = computed(() => authState.user);
 const currentTitle = computed(() => route.meta.title || '工作台');
-const openedMenus = computed(() => (authState.menus || []).filter((item) => item.children?.length).map((item) => item.code));
+const openedMenus = computed(() => menus.value.filter((item) => item.children?.length).map((item) => item.code));
 const roleLabel = computed(() => ({
   ADMIN: '系统管理员',
   STUDENT: '学生用户',
@@ -125,7 +125,7 @@ async function loadNotifications() {
 }
 
 async function readNotification(item) {
-  if (item.isRead) return;
+  if (item.isRead) {return;}
   try {
     await markNotificationRead(item.id);
     item.isRead = true;
@@ -158,7 +158,7 @@ onMounted(() => {
 onBeforeUnmount(() => clearInterval(notificationTimer));
 
 async function handleCommand(command) {
-  if (command !== 'logout') return;
+  if (command !== 'logout') {return;}
   try {
     await logout();
   } catch {

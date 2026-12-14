@@ -15,6 +15,10 @@ import lombok.Data;
 @Data
 public class TrackEventRequest {
 
+    /** 事件唯一ID（前端生成、用于 Kafka/Flink 幂等去重；不传时由服务端生成） */
+    @Size(max = 64, message = "事件标识过长")
+    private String eventId;
+
     /** pageview/impression/click/like/favorite/share/stay */
     @NotBlank(message = "事件类型不能为空")
     @Size(max = 20, message = "事件类型过长")

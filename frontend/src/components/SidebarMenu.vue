@@ -16,6 +16,7 @@
 
 <script setup>
 import {
+  Bell,
   Calendar,
   Collection,
   DataAnalysis,
@@ -28,6 +29,7 @@ import {
   Reading,
   Search,
   Setting,
+  Star,
   Suitcase,
   Tickets,
   Tools,
@@ -56,7 +58,9 @@ const iconMap = {
   Suitcase,
   DataAnalysis,
   Warning,
-  Document
+  Document,
+  Star,
+  Bell
 };
 
 function iconOf(name) {

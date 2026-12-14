@@ -129,7 +129,8 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
             if (file.isEmpty()) {
                 continue;
             }
-            String objectKey = buildObjectKey(orderId, file.getOriginalFilename());
+            String safeFileName = com.example.campusrepair.security.FileSecurityValidator.validate(file);
+            String objectKey = buildObjectKey(orderId, safeFileName);
             try (InputStream in = file.getInputStream()) {
                 s3Client.putObject(PutObjectRequest.builder()
                                 .bucket(minioProperties.getBucket())
@@ -142,7 +143,7 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
                 throw translate(e, "MinIO 上传失败");
             }
             FileObject meta = new FileObject();
-            meta.setFileName(file.getOriginalFilename());
+            meta.setFileName(safeFileName);
             meta.setObjectKey(objectKey);
             meta.setFileSize(file.getSize());
             meta.setContentType(file.getContentType());
@@ -202,7 +203,8 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
     @Override
     public Map<String, String> initMultipartUpload(String fileName, Long orderId) {
         requireMinioReady();
-        String objectKey = buildObjectKey(orderId, fileName);
+        String safeFileName = com.example.campusrepair.security.FileSecurityValidator.validateFileName(fileName);
+        String objectKey = buildObjectKey(orderId, safeFileName);
         try {
             CreateMultipartUploadResponse init = s3Client.createMultipartUpload(
                     CreateMultipartUploadRequest.builder()
@@ -217,7 +219,7 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
             jdbcTemplate.update(
                     "INSERT INTO file_object (file_name, object_key, file_size, content_type, md5, "
                             + "file_type, order_id, upload_id, gmt_create) VALUES (?,?,?,?,?,?,?,?,?)",
-                    fileName, objectKey, null, null, null, TYPE_MULTIPART, null, uploadId, LocalDateTime.now());
+                    safeFileName, objectKey, null, null, null, TYPE_MULTIPART, null, uploadId, LocalDateTime.now());
 
             log.info("初始化分片上传: uploadId={}, objectKey={}", uploadId, objectKey);
             Map<String, String> result = new HashMap<>();
@@ -258,9 +260,7 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "分片编号越界（S3 协议要求 1~" + MAX_PART_NUMBER + "）: " + chunkIndex);
         }
-        if (chunk.getSize() > MAX_CHUNK_SIZE) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "单分片超过 10MB 限制");
-        }
+        com.example.campusrepair.security.FileSecurityValidator.validateChunk(chunk, MAX_CHUNK_SIZE);
         try (InputStream in = chunk.getInputStream()) {
             // S3 元件编号从 1 开始，同一 uploadId 内必须唯一
             UploadPartResponse part = s3Client.uploadPart(
@@ -332,6 +332,20 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
             size = head.contentLength();
         } catch (Exception e) {
             throw translate(e, "合并后读取对象信息失败");
+        }
+        // 合并后读取文件头做最终魔数校验，防止分片上传绕过小文件校验
+        try (ResponseInputStream<GetObjectResponse> headStream = s3Client.getObject(
+                GetObjectRequest.builder()
+                        .bucket(minioProperties.getBucket())
+                        .key(objectKey)
+                        .range("bytes=0-31")
+                        .build())) {
+            com.example.campusrepair.security.FileSecurityValidator.validateMagic(
+                    fileNameOfObjectKey(objectKey), headStream.readNBytes(32));
+        } catch (ResponseStatusException e) {
+            throw e;
+        } catch (Exception e) {
+            throw translate(e, "合并后文件安全校验失败");
         }
 
         // 会话已终结：更新 init 时预落的行（补充大小/类型/归属工单/内容指纹），保持一行整记录

@@ -56,6 +56,24 @@ public interface KnowledgeBaseRepository extends JpaRepository<KnowledgeBase, Lo
     /** 按主键取未删除的条目（服务层判空后抛业务异常） */
     Optional<KnowledgeBase> findByIdAndIsDeletedFalse(Long id);
 
+    /** 是否已存在由某工单回流生成的候选（评分达标时一单只回流一次，避免重复候选）。 */
+    boolean existsBySourceOrderId(Long sourceOrderId);
+
+    /**
+     * 某学生名下工单回流生成的知识候选（含审核状态），用于「我的知识贡献」展示。
+     * 只读查询，不改变候选/审核的职责边界。
+     */
+    @Query("""
+            SELECT k FROM KnowledgeBase k
+            WHERE k.isDeleted = false AND k.source = 'ORDER'
+              AND k.sourceOrderId IN (
+                  SELECT o.id FROM RepairOrder o
+                  WHERE o.studentId = :studentId AND o.isDeleted = false
+              )
+            ORDER BY k.gmtCreate DESC, k.id DESC
+            """)
+    List<KnowledgeBase> findOrderCandidatesByStudent(@Param("studentId") Long studentId);
+
     /**
      * 有帮助数原子累加：数据库端 +1，规避"读-改-写"并发丢计数。
      * 仅对可见（APPROVED 且未删除）条目生效；返回受影响行数，

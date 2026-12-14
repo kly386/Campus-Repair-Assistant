@@ -35,6 +35,12 @@
             <artifactId>flink-connector-kafka</artifactId>
             <version>${kafka.connector.version}</version>
         </dependency>
+        <!-- Kafka source 运行期需要；若不显式声明，shade 后可能缺失 RecordEmitter 等类 -->
+        <dependency>
+            <groupId>org.apache.flink</groupId>
+            <artifactId>flink-connector-base</artifactId>
+            <version>${flink.version}</version>
+        </dependency>
 
         <!-- JSON 解析 -->
         <dependency>

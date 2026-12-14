@@ -239,7 +239,9 @@ public class DiagnosisEngine {
             // Anchor follow-up answers (especially answers to our pending question) to previous KB context.
             Long previousKbId = previousMatchedKbId(previousAssistantState, history);
             KnowledgeBase prevKb = previousKbId == null ? null
-                    : knowledgeBaseRepository.findById(previousKbId).orElse(null);
+                    : knowledgeBaseRepository.findById(previousKbId)
+                    .or(() -> knowledgeBaseRepository.findByIdAndIsDeletedFalse(previousKbId))
+                    .orElse(null);
             // 用户明确换了一个设备/故障（比如刚聊完热水器水温，又问宿舍跳闸），不要再往上一轮知识上靠。
             // 直接检索已经很有把握命中另一条知识时，也按新话题处理，避免被上一轮带偏。
             boolean explicitDifferentEquipment = isTopicSwitched(q, previousAssistantState, prevKb);
@@ -324,12 +326,18 @@ public class DiagnosisEngine {
                     result.setEvidence(buildEvidence(resolvedMatches));
                 }
             }
+            if (resolvedMatches.isEmpty() && answeredPendingQuestion != null && prevKb != null) {
+                List<DiagnosisResult.Match> inherited = inheritPreviousKnowledge(result, history);
+                if (!inherited.isEmpty()) {
+                    resolvedMatches = inherited;
+                }
+            }
 
             final List<DiagnosisResult.Match> matches = resolvedMatches;
 
             boolean needsContext = !closing && !triedBefore && !hasHistory
                     && matches.isEmpty() && followUpPhrase;
-            boolean repairFollowUp = contextFollowUp
+            boolean repairFollowUp = contextFollowUp && answeredPendingQuestion == null
                     && previousSuggestedRepair(history, previousAssistantState);
             boolean offTopic = !imageNonRepair && !closing && !needsContext && !contextFollowUp && !triedBefore
                     && !DiagnosisRules.isRepairRelated(q) && matches.isEmpty()
@@ -596,6 +604,7 @@ public class DiagnosisEngine {
                     先用一句很自然的话接住用户（比如“明白了/我大概懂你的意思了”），简单带一句你目前掌握的情况，
                     然后把系统指定的 pendingQuestion 用口语化方式问出来（意思不变，但不要像复制题目）。
                     不要给步骤清单，不要给多个问题，不要给“可选项”文字（选项系统会显示）。
+                    该问题得到回答前不要给最终方案或建议报修。
                     """;
         }
         return switch (mode) {
@@ -613,6 +622,7 @@ public class DiagnosisEngine {
                     结合用户已经确认的信息，给 1-2 个现在就能做的安全小检查（只限知识库给的学生可做步骤，转成口语）。
                     """) + """
                     不要重复用户已经试过/已经确认过的内容。不要输出“成功判据”四个字，改成自然说法。不要分点列步骤。
+                    如果系统没有指定 pendingQuestion，不要自行新建追问。
                     """;
             case REPAIR_REDIRECT -> BASE_RULES + """
                     当前应该停手报修。两三句话就行：说明为什么不建议自己继续弄，然后让他报修，语气关心点。
@@ -679,10 +689,10 @@ public class DiagnosisEngine {
                     ctx.setSafetyLevel("HIGH");
                 }
             }
-            if (ctx.getEquipmentType() == null) {
+            if (kb.getEquipmentType() != null && !kb.getEquipmentType().isBlank()) {
                 ctx.setEquipmentType(kb.getEquipmentType());
             }
-            if (ctx.getFaultType() == null) {
+            if (kb.getFaultType() != null && !kb.getFaultType().isBlank()) {
                 ctx.setFaultType(kb.getFaultType());
             }
             ctx.setSelectedKnowledgeId(kb.getId());
@@ -908,10 +918,10 @@ public class DiagnosisEngine {
             if (topKnowledge.getReportCondition() != null && !topKnowledge.getReportCondition().isBlank()) {
                 sb.append("需要报修的情况：").append(topKnowledge.getReportCondition().trim()).append("\n");
             }
-            sb.append("学生可做的自检步骤（只能用这些，转成口语）：\n");
+            sb.append("经审核的学生自检步骤（只能用这些，转成口语）：\n");
             if (studentSteps.isEmpty()) {
                 if (pendingQuestion != null) {
-                    sb.append("无。先只问 pendingQuestion，不要给操作步骤，不要提前报修。\n");
+                    sb.append("无。先完成澄清，不要仅因缺少步骤提前建议报修；只追问 pendingQuestion，不要给操作步骤。\n");
                 } else {
                     sb.append("无。不要编步骤；如果需要专业处理就建议报修。\n");
                 }
@@ -968,7 +978,7 @@ public class DiagnosisEngine {
         }
         if (studentSteps.isEmpty()) {
             if (pendingQuestion != null) {
-                return "我先确认一下这个情况：" + pendingQuestion + " 你回我一下，我再帮你判断。";
+                return "请不要自行维修，我先确认一下这个情况：" + pendingQuestion + " 你回我一下，我再帮你判断。";
             }
             StringBuilder sb = new StringBuilder();
             sb.append("这个情况我不太建议你自己继续处理。");
@@ -1235,7 +1245,7 @@ public class DiagnosisEngine {
                 Map<String, Object> e = new HashMap<>();
                 e.put("knowledgeId", m.getId());
                 e.put("title", m.getTitle());
-                e.put("snippet", m.getAnswer());
+                e.put("snippet", safeCitationText(m));
                 e.put("similarity", m.getSimilarity());
                 e.put("sourceType", "KNOWLEDGE_BASE");
                 list.add(e);
@@ -1243,10 +1253,14 @@ public class DiagnosisEngine {
             return list;
         }
         for (DiagnosisResult.Evidence ev : evidences) {
+            DiagnosisResult.Match matched = matches == null ? null : matches.stream()
+                    .filter(m -> m != null && m.getId() != null && m.getId().equals(ev.getKnowledgeId()))
+                    .findFirst().orElse(null);
             Map<String, Object> e = new HashMap<>();
             e.put("knowledgeId", ev.getKnowledgeId());
             e.put("title", ev.getTitle());
-            e.put("snippet", ev.getSnippet());
+            e.put("snippet", matched != null ? safeCitationText(matched) : safeCitationText(
+                    matchFromEvidence(ev)));
             e.put("similarity", ev.getSimilarity());
             e.put("sourceType", ev.getSourceType());
             list.add(e);
@@ -1254,9 +1268,22 @@ public class DiagnosisEngine {
         return list;
     }
 
+    private DiagnosisResult.Match matchFromEvidence(DiagnosisResult.Evidence ev) {
+        DiagnosisResult.Match m = new DiagnosisResult.Match();
+        m.setId(ev.getKnowledgeId());
+        m.setTitle(ev.getTitle());
+        m.setSimilarity(ev.getSimilarity());
+        return m;
+    }
+
     private String softenChatText(String text) {
         if (text == null || text.isBlank()) return text;
-        String out = text.replace("**", "")
+        boolean keepDiagnosisHeading = text.trim().startsWith("**诊断**");
+        String out = text.trim();
+        if (keepDiagnosisHeading) {
+            out = out.replaceFirst("^\\*\\*诊断\\*\\*", "__DIAGNOSIS_HEADING__");
+        }
+        out = out.replace("**", "")
                 .replace("### ", "")
                 .replace("## ", "")
                 .replace("# ", "")
@@ -1292,6 +1319,9 @@ public class DiagnosisEngine {
             cleaned.append(l).append('\n');
         }
         out = cleaned.toString().replaceAll("\n{3,}", "\n\n").trim();
+        if (keepDiagnosisHeading) {
+            out = out.replace("__DIAGNOSIS_HEADING__", "**诊断**");
+        }
         return out;
     }
 

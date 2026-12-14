@@ -14,9 +14,15 @@ public interface UserRepository extends JpaRepository<User, Long> {
 
     Optional<User> findByPhoneAndIsDeleted(String phone, Integer isDeleted);
 
+    Optional<User> findByPhoneHashAndIsDeleted(String phoneHash, Integer isDeleted);
+
     Optional<User> findByEmailAndIsDeleted(String email, Integer isDeleted);
 
+    Optional<User> findByEmailHashAndIsDeleted(String emailHash, Integer isDeleted);
+
     Optional<User> findByWxOpenidAndIsDeleted(String wxOpenid, Integer isDeleted);
+
+    Optional<User> findByWxHashAndIsDeleted(String wxHash, Integer isDeleted);
 
     Optional<User> findByIdAndIsDeleted(Long id, Integer isDeleted);
 

@@ -5,10 +5,12 @@ import org.apache.flink.api.common.serialization.SimpleStringSchema;
 import org.apache.flink.api.java.functions.KeySelector;
 import org.apache.flink.connector.kafka.source.KafkaSource;
 import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
+import org.apache.flink.streaming.api.CheckpointingMode;
 import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.streaming.api.windowing.assigners.TumblingProcessingTimeWindows;
 import org.apache.flink.streaming.api.windowing.time.Time;
+import org.apache.kafka.clients.consumer.OffsetResetStrategy;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -38,6 +40,7 @@ public final class StreamJob {
     public static void main(String[] args) throws Exception {
         Map<String, String> params = parseArgs(args);
 
+       //读参数 运行之后命令行的参数window-seconds 没有默认是10s
         String source = param(params, "source", env("STREAM_SOURCE", "generator"));
         int windowSeconds = intParam(params, "window-seconds", 10);
         int timeoutMinutes = intParam(params, "timeout-minutes", 1);
@@ -47,6 +50,13 @@ public final class StreamJob {
         String kafkaTopic = param(params, "kafka-topic", env("KAFKA_TOPIC", "campus-order-event"));
         String kafkaGroup = param(params, "kafka-group", "campus-stream-job");
 
+        // 埋点画像流水线：单独一个 topic，与工单事件解耦
+        String trackTopic = param(params, "track-topic", env("TRACK_TOPIC", "campus-track-event"));
+        long trackInterval = longParam(params, "track-interval-ms", 800L);
+        String trackStartOffset = param(params, "track-start-offset", env("TRACK_START_OFFSET", "committed"));
+        int parallelism = intParam(params, "parallelism", 1);
+        long checkpointMs = longParam(params, "checkpoint-ms", 5000L);
+
         String jdbcUrl = param(params, "jdbc-url", env("JDBC_URL",
                 "jdbc:mysql://localhost:3306/campus_repair"
                         + "?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai"
@@ -54,9 +64,18 @@ public final class StreamJob {
         String jdbcUser = param(params, "jdbc-user", env("DB_USERNAME", "root"));
         String jdbcPassword = param(params, "jdbc-password", env("DB_PASSWORD", "root"));
 
+        // Flink 的"大环境"
         StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
-        env.setParallelism(1);
-
+        env.setParallelism(Math.max(1, parallelism)); //默认 1；堆积时可通过 --parallelism 扩容（不超过 topic 分区数）
+        if (checkpointMs > 0) {
+            // 消费端确认：checkpoint 成功后 KafkaSource 才提交 offset，失败重放由 eventId 去重保证幂等
+            env.enableCheckpointing(checkpointMs, CheckpointingMode.AT_LEAST_ONCE);
+            env.getCheckpointConfig().setMinPauseBetweenCheckpoints(1000L);
+            env.getCheckpointConfig().setCheckpointTimeout(60000L);
+            env.getCheckpointConfig().setMaxConcurrentCheckpoints(1);
+            env.getCheckpointConfig().setTolerableCheckpointFailureNumber(3);
+        }
+        //选择数据源 kafka GeneratorSource (默认假数据)
         DataStream<String> raw;
         if ("kafka".equalsIgnoreCase(source)) {
             KafkaSource<String> kafkaSource = KafkaSource.<String>builder()
@@ -73,20 +92,21 @@ public final class StreamJob {
             System.out.println("[STREAM-JOB] source=generator intervalMs=" + generatorInterval);
         }
 
+        //把原本的json文本翻译成工单对象
         DataStream<OrderEvent> events = raw
                 .map(new EventParser())
                 .name("parse-json")
                 .filter(event -> event != null)
                 .name("drop-invalid");
 
-        // 1) 滚动窗口聚合 -> stream_window_stat
+        // 1) 滚动窗口聚合 -> stream_window_stat（统计 没输入就10s一段（一个桶））
         DataStream<StatRow> stats = events
                 .windowAll(TumblingProcessingTimeWindows.of(Time.seconds(windowSeconds)))
                 .process(new StatWindowFunction())
                 .name("window-aggregate");
         stats.addSink(new MysqlStatSink(jdbcUrl, jdbcUser, jdbcPassword)).name("mysql-stat-sink");
 
-        // 2) 有状态超时预警 -> stream_timeout_alert
+        // 2) 有状态超时预警 -> stream_timeout_alert  //keyby按照工单号分组 同一个同单号的所有事情全部交给一个人来做
         DataStream<TimeoutAlert> alerts = events
                 .keyBy(new KeySelector<OrderEvent, Long>() {
                     private static final long serialVersionUID = 1L;
@@ -100,11 +120,64 @@ public final class StreamJob {
                 .name("timeout-detector");
         alerts.addSink(new MysqlAlertSink(jdbcUrl, jdbcUser, jdbcPassword)).name("mysql-alert-sink");
 
+        // 3) 埋点 -> 用户画像实时特征 -> user_profile
+        //   (1) 与工单事件用不同 topic；generator 模式用 TrackGeneratorSource 假数据
+        DataStream<String> trackRaw;
+        if ("kafka".equalsIgnoreCase(source)) {
+            KafkaSource<String> trackKafkaSource = KafkaSource.<String>builder()
+                    .setBootstrapServers(kafkaBootstrap)
+                    .setTopics(trackTopic)
+                    .setGroupId(kafkaGroup + "-track")
+                    .setStartingOffsets(resolveTrackStartOffsets(trackStartOffset))
+                    .setProperty("commit.offsets.on.checkpoint", "true")
+                    .setValueOnlyDeserializer(new SimpleStringSchema())
+                    .build();
+            trackRaw = env.fromSource(trackKafkaSource, WatermarkStrategy.noWatermarks(), "track-kafka-source");
+        } else {
+            trackRaw = env.addSource(new TrackGeneratorSource(trackInterval)).name("track-generator-source");
+        }
+
+        // (2) 翻译：JSON -> TrackEvent，丢掉脏数据
+        DataStream<TrackEvent> trackEvents = trackRaw
+                .map(new TrackEventParser())
+                .name("parse-track-json")
+                .filter(event -> event != null && event.userId != null)
+                .name("drop-invalid-track");
+
+        //（3）按 userId 分组 -> 实时算画像
+        DataStream<UserProfileRow> profiles = trackEvents
+                .keyBy(new KeySelector<TrackEvent, Long>() {
+                    private static final long serialVersionUID = 1L;
+
+                    @Override
+                    public Long getKey(TrackEvent event) {
+                        return event.userId;
+                    }
+                })
+                .process(new ProfileProcessFunction())
+                .name("profile-aggregate");
+
+        //（4）落库
+        profiles.addSink(new MysqlProfileSink(jdbcUrl, jdbcUser, jdbcPassword)).name("mysql-profile-sink");
+
         System.out.println("[STREAM-JOB] windowSeconds=" + windowSeconds
-                + " timeoutMinutes=" + timeoutMinutes + " jdbc=" + jdbcUrl);
-        env.execute("campus-repair-stream-job");
+                + " timeoutMinutes=" + timeoutMinutes + " jdbc=" + jdbcUrl
+                + " trackTopic=" + trackTopic + " trackStartOffset=" + trackStartOffset
+                + " parallelism=" + env.getParallelism() + " checkpointMs=" + checkpointMs);
+        env.execute("campus-repair-stream-job");  //启动项目
     }
 
+    /** 埋点消费起始位点：默认 committed（无提交位点时从最早开始，避免作业启动前消息丢失） */
+    private static OffsetsInitializer resolveTrackStartOffsets(String mode) {
+        String value = mode == null ? "" : mode.trim().toLowerCase();
+        return switch (value) {
+            case "latest" -> OffsetsInitializer.latest();
+            case "earliest" -> OffsetsInitializer.earliest();
+            default -> OffsetsInitializer.committedOffsets(OffsetResetStrategy.EARLIEST);
+        };
+    }
+
+    //内部使用的一些私有方法
     private static Map<String, String> parseArgs(String[] args) {
         Map<String, String> params = new HashMap<>();
         if (args == null) {

@@ -6,7 +6,9 @@ import org.apache.flink.api.common.functions.MapFunction;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** JSON -> OrderEvent，非法消息返回 null 交由下游过滤，避免单条脏数据拖垮作业。 */
+/** JSON -> OrderEvent，非法消息返回 null 交由下游过滤，避免单条脏数据拖垮作业。
+ * 起到翻译作用---翻译官
+ * 收到一段 JSON 文本 返回OrderEvent工单对象 如果有不认识的字段就忽略*/
 public class EventParser implements MapFunction<String, OrderEvent> {
 
     private static final long serialVersionUID = 1L;

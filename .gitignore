@@ -36,3 +36,8 @@ deploy/cluster/*.local.bat
 
 # 编辑器/AI 工具本地配置
 .claude/
+
+# 本地数据库备份与证书私钥（勿提交）
+backups/
+deploy/certs/
+deploy/local-https/
