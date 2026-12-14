@@ -38,6 +38,26 @@ public class DiagnosisResult {
     /** 命中的知识条目（最多 3 条，按相关性排序） */
     private List<Match> matches;
 
+    /* ---------- Phase 4 混合式诊断扩展（向后兼容，可空） ---------- */
+
+    /** 诊断模式：KNOWLEDGE_QA / GUIDED_DIAGNOSIS / OPERATION_GUIDANCE / REPAIR_REDIRECT */
+    private String diagnosisMode;
+
+    /** 置信度等级：HIGH / MEDIUM / LOW / NONE */
+    private String confidenceLevel;
+
+    /** 置信度分数（通常为 Top-1 相似度；LIKE/无命中时可空） */
+    private Double confidenceScore;
+
+    /** 下一步动作建议：ANSWER / ASK_QUESTION / GUIDE_OPERATION / REDIRECT_REPAIR */
+    private String nextAction;
+
+    /** 本轮追问（若有，只问一个关键问题） */
+    private String pendingQuestion;
+
+    /** 证据摘要（知识来源/命中依据） */
+    private List<Evidence> evidence;
+
     @Data
     public static class Match {
         private Long id;
@@ -49,5 +69,14 @@ public class DiagnosisResult {
         private Long categoryId;
         /** 相似度 0~1（LIKE 降级时为 null） */
         private Double similarity;
+    }
+
+    @Data
+    public static class Evidence {
+        private Long knowledgeId;
+        private String title;
+        private String sourceType; // KNOWLEDGE_BASE
+        private Double similarity;
+        private String snippet;
     }
 }
