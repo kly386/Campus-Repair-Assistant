@@ -35,10 +35,12 @@
         <el-table-column label="预约时间" width="160">
           <template #default="{ row }">{{ fmt(row.appointmentTime) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="160" fixed="right">
+        <el-table-column label="操作" width="230" fixed="right">
           <template #default="{ row }">
             <el-button v-permission="'dispatch:auto'" type="primary" size="small" :loading="assigningId === row.id"
               @click="onAutoAssign(row)">自动派单</el-button>
+            <el-button v-permission="'dispatch:assign'" type="warning" size="small" plain
+              @click="openManualAssign(row)">指定师傅</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -88,6 +90,39 @@
       </template>
     </el-dialog>
 
+    <!-- 人工指定师傅弹窗 -->
+    <el-dialog v-model="manualVisible" title="人工指定师傅" width="620px">
+      <el-form label-width="90px">
+        <el-form-item label="工单号">
+          <span>{{ current?.orderNo }}</span>
+        </el-form-item>
+        <el-form-item label="目标时段">
+          <span>{{ fmt(current?.appointmentTime) }}</span>
+        </el-form-item>
+        <el-form-item label="选择师傅" required>
+          <el-select v-model="manualForm.workerId" placeholder="请选择师傅" style="width: 100%"
+            :loading="manualLoading">
+            <el-option v-for="w in candidates" :key="w.workerId" :value="w.workerId"
+              :disabled="!w.available"
+              :label="`${w.workerName}（#${w.workerId}）${w.available ? '' : ' - ' + w.reason}`" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="指派原因">
+          <el-input v-model="manualForm.reason" type="textarea" :rows="3" maxlength="200" show-word-limit
+            placeholder="例如：自动派单无候选，管理员手工指定" />
+        </el-form-item>
+      </el-form>
+      <el-alert v-if="selectedCandidate && !selectedCandidate.specialtyMatch" type="warning" :closable="false"
+        show-icon title="该师傅专长与工单类别不匹配，仍可强制指派（会写入派单审计）" />
+      <el-alert v-if="selectedCandidate" :type="selectedCandidate.available ? 'success' : 'error'" :closable="false"
+        show-icon :title="`${selectedCandidate.workerName}：${selectedCandidate.reason}`" style="margin-top: 8px" />
+      <template #footer>
+        <el-button @click="manualVisible = false">取消</el-button>
+        <el-button type="primary" :loading="manualSubmitting"
+          :disabled="!manualForm.workerId" @click="doManualAssign">确认指派</el-button>
+      </template>
+    </el-dialog>
+
     <!-- 派单审计抽屉 -->
     <el-drawer v-model="auditVisible" title="派单决策审计" size="480px">
       <el-timeline v-if="auditRecords.length">
@@ -98,7 +133,10 @@
             <el-tag size="small" :type="a.isSuccess ? 'success' : 'danger'" style="margin-left: 8px">
               {{ a.isSuccess ? '中选' : '竞争落败' }}
             </el-tag>
-            <el-tag size="small" style="margin-left: 8px">得分 {{ a.assignScore }}</el-tag>
+            <el-tag v-if="a.assignReason?.includes('人工指定')" type="warning" size="small" style="margin-left: 8px">
+              人工指定
+            </el-tag>
+            <el-tag v-else size="small" style="margin-left: 8px">得分 {{ a.assignScore }}</el-tag>
           </p>
           <p style="color: #666; font-size: 13px">{{ a.assignReason }}</p>
         </el-timeline-item>
@@ -109,9 +147,9 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue';
+import { computed, ref, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
-import { fetchOrdersByStatus, autoAssign, batchAutoAssign, reschedule, fetchAssignments, runTimeoutReassign } from '../api/dispatch';
+import { fetchOrdersByStatus, autoAssign, batchAutoAssign, fetchManualCandidates, manualAssign, reschedule, fetchAssignments, runTimeoutReassign } from '../api/dispatch';
 import { formatApiError } from '../api/http';
 
 const pending = ref([]);
@@ -127,6 +165,14 @@ const auditVisible = ref(false);
 const auditRecords = ref([]);
 const current = ref(null);
 const newTime = ref('');
+const manualVisible = ref(false);
+const manualLoading = ref(false);
+const manualSubmitting = ref(false);
+const candidates = ref([]);
+const manualForm = ref({ workerId: null, reason: '' });
+const selectedCandidate = computed(
+  () => candidates.value.find((w) => w.workerId === manualForm.value.workerId) || null
+);
 
 const EMERGENCY = { HIGH: '紧急', MEDIUM: '较急', LOW: '一般' };
 const emergencyLabel = (v) => EMERGENCY[v] || v;
@@ -187,6 +233,47 @@ async function onScanTimeout() {
     ElMessage.error(formatApiError(e));
   } finally {
     scanningTimeout.value = false;
+  }
+}
+
+/** 打开人工指定师傅弹窗，并加载目标时段候选师傅 */
+async function openManualAssign(row) {
+  current.value = row;
+  manualForm.value = { workerId: null, reason: '' };
+  candidates.value = [];
+  manualVisible.value = true;
+  manualLoading.value = true;
+  try {
+    const list = await fetchManualCandidates(row.id);
+    candidates.value = Array.isArray(list) ? list : [];
+    const firstAvailable = candidates.value.find((w) => w.available);
+    if (firstAvailable) manualForm.value.workerId = firstAvailable.workerId;
+  } catch (e) {
+    ElMessage.error(formatApiError(e));
+  } finally {
+    manualLoading.value = false;
+  }
+}
+
+async function doManualAssign() {
+  if (!manualForm.value.workerId) {
+    ElMessage.warning('请选择要指派的师傅');
+    return;
+  }
+  manualSubmitting.value = true;
+  try {
+    const a = await manualAssign(
+      current.value.id,
+      manualForm.value.workerId,
+      manualForm.value.reason?.trim() || null
+    );
+    ElMessage.success(`已手工指派给师傅 #${a.workerId}`);
+    manualVisible.value = false;
+    await load();
+  } catch (e) {
+    ElMessage.error(formatApiError(e));
+  } finally {
+    manualSubmitting.value = false;
   }
 }
 

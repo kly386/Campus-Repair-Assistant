@@ -376,9 +376,10 @@ WHERE NOT EXISTS (SELECT 1 FROM `repair_category` c WHERE c.`id` = s.`id` OR c.`
 
 -- 系统配置默认值（派单权重、RAG 相似度阈值等）
 INSERT INTO `system_config` (`config_key`, `config_value`, `description`) VALUES
-('dispatch.weight.specialty', '0.6', '派单匹配-专长匹配权重'),
-('dispatch.weight.distance', '0.3', '派单匹配-就近权重'),
-('dispatch.weight.load', '0.1', '派单匹配-负载权重'),
+('dispatch.weight.specialty', '0.4', '派单匹配-专长匹配权重（40分）'),
+('dispatch.weight.load', '0.3', '派单匹配-负载均衡权重（30分）'),
+('dispatch.weight.distance', '0.2', '派单匹配-区域就近权重（20分）'),
+('dispatch.weight.urgency', '0.1', '派单匹配-紧急加权权重（10分）'),
 ('rag.similarity.threshold', '0.8', 'RAG 检索相似度阈值')
 ON DUPLICATE KEY UPDATE
 `config_value` = VALUES(`config_value`),

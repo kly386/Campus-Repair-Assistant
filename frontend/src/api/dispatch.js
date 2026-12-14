@@ -18,6 +18,16 @@ export function batchAutoAssign() {
   return http.post('/dispatch/batch').then((r) => r.data);
 }
 
+/** 人工派单候选：目标时段可用/不可用的师傅列表 */
+export function fetchManualCandidates(orderId) {
+  return http.get(`/dispatch/orders/${orderId}/candidates`).then((r) => r.data);
+}
+
+/** 人工指定师傅，body: { workerId, reason } */
+export function manualAssign(orderId, workerId, reason) {
+  return http.post(`/dispatch/orders/${orderId}/assign`, { workerId, reason }).then((r) => r.data);
+}
+
 /** 改约（带冲突检测），body: { appointmentTime } */
 export function reschedule(orderId, appointmentTime) {
   return http.put(`/dispatch/orders/${orderId}/reschedule`, { appointmentTime }).then((r) => r.data);

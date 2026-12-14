@@ -116,6 +116,27 @@ public interface RepairOrderRepository extends JpaRepository<RepairOrder, Long> 
                                           @Param("statuses") List<String> statuses);
 
     /**
+     * 改约冲突检测：与 {@link #findWorkerConflicts} 相同，但排除当前正在改约的工单自身。
+     * 否则原预约时间与目标时间落在同一 ±1 小时窗口时，会把工单自己判成冲突。
+     *
+     * @param workerId       师傅ID
+     * @param start          窗口起点
+     * @param end            窗口终点
+     * @param statuses       视为终态、不再参与冲突的状态
+     * @param excludeOrderId 需要排除的工单ID
+     * @return 冲突工单列表
+     */
+    @Query("SELECT o FROM RepairOrder o WHERE o.workerId = :workerId " +
+           "AND o.id <> :excludeOrderId " +
+           "AND o.appointmentTime >= :start AND o.appointmentTime < :end " +
+           "AND o.status NOT IN :statuses")
+    List<RepairOrder> findWorkerConflictsExcludingOrder(@Param("workerId") Long workerId,
+                                                        @Param("start") LocalDateTime start,
+                                                        @Param("end") LocalDateTime end,
+                                                        @Param("statuses") List<String> statuses,
+                                                        @Param("excludeOrderId") Long excludeOrderId);
+
+    /**
      * 查询师傅名下的工单
      *
      * @param workerId 师傅ID

@@ -205,6 +205,56 @@ public class OrderProgressServiceImpl implements OrderProgressService {
     }
 
     @Override
+    @Transactional
+    public void recordReschedule(Long orderId, String fromStatus, String toStatus,
+                                 String remark, String requestKey) {
+        if (!StringUtils.hasText(fromStatus) || !StringUtils.hasText(toStatus)
+                || !StringUtils.hasText(requestKey)) {
+            throw AuthException.badRequest("改约日志缺少状态或幂等键");
+        }
+        RepairOrder order = repairOrderRepository.findByIdForUpdate(orderId)
+                .orElseThrow(() -> AuthException.badRequest("工单不存在或已删除"));
+        if (!toStatus.equals(order.getStatus())) {
+            throw AuthException.badRequest("改约日志与工单最终状态不一致");
+        }
+        String normalizedKey = requestKey.trim();
+        if (statusLogRepository.findByOrderIdAndRequestKey(orderId, normalizedKey).isPresent()) {
+            return;
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        OrderStatus from = OrderStatus.fromCode(fromStatus);
+        // 同一次改约写入两段事件：原状态 → 已改约 → 最终状态（ASSIGNED/SUBMITTED）。
+        // 这样时间线能明确看到“改约”本身，同时工单仍停留在可继续处理的状态。
+        if (from != OrderStatus.RESCHEDULED) {
+            saveStatusLog(orderId, from.name(), OrderStatus.RESCHEDULED.name(),
+                    truncate(remark, 200), normalizedKey + ":1", now);
+        }
+        saveStatusLog(orderId, OrderStatus.RESCHEDULED.name(), toStatus,
+                OrderStatus.ASSIGNED.name().equals(toStatus)
+                        ? "改约后保留原师傅，继续等待接单"
+                        : "改约后重新进入待派池",
+                normalizedKey + ":2", now);
+        notifyParticipants(order, from, OrderStatus.RESCHEDULED, now);
+        log.info("工单改约日志已登记，orderId={}, from={}, to={}, operatorId={}",
+                orderId, fromStatus, toStatus, AuthContext.userId());
+    }
+
+    private void saveStatusLog(Long orderId, String fromStatus, String toStatus,
+                               String remark, String requestKey, LocalDateTime now) {
+        OrderStatusLog statusLog = new OrderStatusLog();
+        statusLog.setOrderId(orderId);
+        statusLog.setFromStatus(fromStatus);
+        statusLog.setToStatus(toStatus);
+        statusLog.setOperatorId(AuthContext.userId());
+        statusLog.setRemark(remark);
+        statusLog.setRequestKey(requestKey);
+        statusLog.setGmtCreate(now);
+        statusLog.setGmtModified(now);
+        statusLogRepository.save(statusLog);
+    }
+
+    @Override
     @Transactional(readOnly = true)
     public NotificationSummary myNotifications() {
         Long userId = requireUserId();
