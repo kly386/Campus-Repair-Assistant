@@ -1,5 +1,7 @@
 package com.example.campusrepair.service.impl;
 
+import com.example.campusrepair.entity.AiUsageLog;
+import com.example.campusrepair.repository.AiUsageLogRepository;
 import com.example.campusrepair.service.EmbeddingService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -10,19 +12,15 @@ import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 /**
- * 硅基流动 Embedding 实现（OpenAI 兼容 /embeddings，BAAI/bge-m3，1024 维，免费）
- *
- * @Description key 未配置或任何调用失败都返回 empty，由上层降级为 MySQL keywords LIKE，
- *              外部依赖坏了不让主流程挂。bge-m3 不支持 dimensions 参数，请求体不带该字段。
- * @Author 闵娟
- * @Date 2026-11-24
- * @Version 1.0
+ * SiliconFlow Embedding 实现（OpenAI 兼容 /embeddings）。
+ * 失败时返回 empty，由上层降级为 LIKE/关键词检索。
  */
 @Slf4j
 @Service
@@ -32,15 +30,18 @@ public class SiliconFlowEmbeddingServiceImpl implements EmbeddingService {
     private final String model;
     private final String baseUrl;
     private final RestClient restClient;
+    private final AiUsageLogRepository usageLogRepository;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public SiliconFlowEmbeddingServiceImpl(
             @Value("${siliconflow.api-key:}") String apiKey,
             @Value("${siliconflow.embedding.model:BAAI/bge-m3}") String model,
-            @Value("${siliconflow.base-url:https://api.siliconflow.cn/v1}") String baseUrl) {
+            @Value("${siliconflow.base-url:https://api.siliconflow.cn/v1}") String baseUrl,
+            AiUsageLogRepository usageLogRepository) {
         this.apiKey = apiKey == null ? "" : apiKey.trim();
         this.model = model;
         this.baseUrl = baseUrl;
+        this.usageLogRepository = usageLogRepository;
         this.restClient = RestClient.create();
     }
 
@@ -49,11 +50,14 @@ public class SiliconFlowEmbeddingServiceImpl implements EmbeddingService {
         if (apiKey.isEmpty() || text == null || text.isBlank()) {
             return Optional.empty();
         }
+        long start = System.currentTimeMillis();
         try {
             JsonNode data = call(List.of(text));
+            logUsage("embedding_single", true, System.currentTimeMillis() - start, null);
             return parse(data.path(0));
         } catch (Exception e) {
-            log.warn("硅基流动向量化失败，本次降级为关键词检索：{}", e.getMessage());
+            log.warn("向量化失败，本次降级为关键词检索: {}", e.getMessage());
+            logUsage("embedding_single", false, System.currentTimeMillis() - start, e.getMessage());
             return Optional.empty();
         }
     }
@@ -63,20 +67,28 @@ public class SiliconFlowEmbeddingServiceImpl implements EmbeddingService {
         if (apiKey.isEmpty() || texts == null || texts.isEmpty()) {
             return texts == null ? List.of() : texts.stream().map(t -> Optional.<float[]>empty()).toList();
         }
+        long start = System.currentTimeMillis();
         try {
             JsonNode data = call(texts);
             List<Optional<float[]>> result = new ArrayList<>();
             for (int i = 0; i < texts.size(); i++) {
                 result.add(i < data.size() ? parse(data.path(i)) : Optional.empty());
             }
+            logUsage("embedding_batch", true, System.currentTimeMillis() - start, null);
             return result;
         } catch (Exception e) {
-            log.warn("硅基流动批量向量化失败，本次全部降级为关键词检索：{}", e.getMessage());
+            log.warn("批量向量化失败，本次全部降级为关键词检索: {}", e.getMessage());
+            logUsage("embedding_batch", false, System.currentTimeMillis() - start, e.getMessage());
             return texts.stream().map(t -> Optional.<float[]>empty()).toList();
         }
     }
 
-    /** 调 /embeddings 并返回 data 数组节点；bge-m3 不支持 dimensions，只传 model + input */
+    @Override
+    public String modelName() {
+        return model;
+    }
+
+    /** 调 /embeddings，返回 data 数组节点；bge-m3 不传 dimensions。 */
     private JsonNode call(List<String> texts) throws Exception {
         String body = restClient.post()
                 .uri(baseUrl + "/embeddings")
@@ -88,12 +100,12 @@ public class SiliconFlowEmbeddingServiceImpl implements EmbeddingService {
         JsonNode root = objectMapper.readTree(body);
         JsonNode data = root.path("data");
         if (!data.isArray() || data.isEmpty()) {
-            throw new IllegalStateException("硅基流动向量返回格式异常：" + body);
+            throw new IllegalStateException("embedding response invalid: " + body);
         }
         return data;
     }
 
-    /** 从 data[i] 里取 embedding 数组转 float[] */
+    /** 从 data[i] 取 embedding 数组转 float[] */
     private Optional<float[]> parse(JsonNode item) {
         JsonNode vectorNode = item.path("embedding");
         if (!vectorNode.isArray() || vectorNode.isEmpty()) {
@@ -104,5 +116,23 @@ public class SiliconFlowEmbeddingServiceImpl implements EmbeddingService {
             vector[i] = (float) vectorNode.get(i).asDouble();
         }
         return Optional.of(vector);
+    }
+
+    private void logUsage(String caller, boolean success, long costMillis, String error) {
+        try {
+            AiUsageLog row = new AiUsageLog();
+            row.setCaller(caller == null ? "unknown" : caller);
+            row.setModel(model);
+            row.setIsMock(false);
+            row.setSuccess(success);
+            row.setPromptTokens(0);
+            row.setCompletionTokens(0);
+            row.setCostMs((int) Math.min(Math.max(costMillis, 0), Integer.MAX_VALUE));
+            row.setErrorMessage(error == null ? null : (error.length() > 500 ? error.substring(0, 500) : error));
+            row.setGmtCreate(LocalDateTime.now());
+            usageLogRepository.save(row);
+        } catch (Exception e) {
+            log.warn("AI 用量落库失败（不影响主流程）: {}", e.getMessage());
+        }
     }
 }

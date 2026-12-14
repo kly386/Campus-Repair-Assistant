@@ -1,6 +1,7 @@
 package com.example.campusrepair.service;
 
 import com.example.campusrepair.dto.DiagnosisResult;
+import com.example.campusrepair.dto.KnowledgeDetailDTO;
 import com.example.campusrepair.dto.KnowledgeSaveRequest;
 import com.example.campusrepair.entity.KnowledgeHistory;
 import com.example.campusrepair.entity.KnowledgeBase;
@@ -32,6 +33,9 @@ public interface KnowledgeService {
 
     List<KnowledgeBase> adminList(String reviewStatus, Long categoryId);
 
+    /** 管理端知识详情（含结构化字段与步骤），稳定 DTO 契约 */
+    KnowledgeDetailDTO adminDetail(Long id);
+
     List<KnowledgeHistory> history(Long knowledgeId);
 
     /* ---------- 学生端（权限码 menu:diagnosis） ---------- */
@@ -46,6 +50,10 @@ public interface KnowledgeService {
 
     /** 学生提问：内存向量 Top3（异常降级 LIKE）→ 落 diagnosis_session */
     DiagnosisResult ask(Long userId, String question, String conversationId);
+
+    default DiagnosisResult ask(Long userId, String question, String conversationId, java.util.List<Long> attachmentIds) {
+        return ask(userId, question, conversationId);
+    }
 
     /** 学生反馈"是否解决"：is_solved 落库；解决时给命中条目 helpful +1 */
     void markSolved(Long sessionId, Long userId, boolean solved);

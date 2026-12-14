@@ -19,6 +19,10 @@ public interface KnowledgeStreamService {
     /** 发起一次 SSE 流式问答，立即返回 SseEmitter；conversationId 用于多轮上下文 */
     SseEmitter streamAsk(Long userId, String question, String conversationId);
 
+    default SseEmitter streamAsk(Long userId, String question, String conversationId, java.util.List<Long> attachmentIds) {
+        return streamAsk(userId, question, conversationId);
+    }
+
     /** 热门问题 Top-5（来自 diagnosis_session 频次；无数据时返回演示兜底） */
     List<Map<String, Object>> hotQuestions();
 

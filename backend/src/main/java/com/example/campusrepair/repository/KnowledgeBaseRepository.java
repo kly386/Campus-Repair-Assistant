@@ -67,4 +67,16 @@ public interface KnowledgeBaseRepository extends JpaRepository<KnowledgeBase, Lo
             WHERE k.id = :id AND k.isDeleted = false AND k.reviewStatus = 'APPROVED'
             """)
     int incrementHelpful(@Param("id") Long id);
+
+    /**
+     * 有帮助数原子回退（反馈幂等修复的配套）：已解决改口为未解决时 -1。
+     * CASE 兜底保证计数永远不会变成负数；返回受影响行数，语义同上。
+     */
+    @Modifying
+    @Query("""
+            UPDATE KnowledgeBase k
+            SET k.helpful = CASE WHEN k.helpful > 0 THEN k.helpful - 1 ELSE 0 END
+            WHERE k.id = :id AND k.isDeleted = false AND k.reviewStatus = 'APPROVED'
+            """)
+    int decrementHelpful(@Param("id") Long id);
 }
