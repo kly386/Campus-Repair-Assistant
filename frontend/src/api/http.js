@@ -39,6 +39,9 @@ function withCommonHeaders(config) {
   const token = getAccessToken();
   if (token) {config.headers.Authorization = `Bearer ${token}`;}
   config.headers['X-Client-Fingerprint'] = getClientFingerprint();
+  // 当前页面路径作为操作日志的点击行为上下文，后端写入 operation_log.page_path
+  const pagePath = globalThis.location?.pathname;
+  if (pagePath) {config.headers['X-Page-Path'] = pagePath.slice(0, 200);}
   return config;
 }
 
@@ -123,6 +126,7 @@ export function getApiErrorInfo(err) {
   return {
     message,
     errorCode: data.errorCode || '',
+    traceId: data.traceId || err?.response?.headers?.['x-trace-id'] || '',
     channel: data.channel || '',
     retryable: Boolean(data.retryable),
     retryAfterSeconds: Number(data.retryAfterSeconds || 0),

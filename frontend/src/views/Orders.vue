@@ -29,7 +29,8 @@
         </el-input>
       </div>
 
-      <el-table :data="filteredOrders" v-loading="loading" size="small" class="orders-table">
+      <el-table :data="filteredOrders" v-loading="loading" size="small" class="orders-table"
+                @row-click="onRowClick">
         <el-table-column prop="orderNo" label="工单号" min-width="160" show-overflow-tooltip />
         <el-table-column prop="title" label="故障标题" min-width="140" show-overflow-tooltip />
         <el-table-column label="故障类型" width="110">
@@ -174,6 +175,7 @@ import { listOrdersByStatus, listOrdersByStudent, fetchOrderProgress, transition
 import { fetchOrderEvaluation, submitEvaluation } from '../api/evaluations';
 import { authState, hasPermission } from '../auth/session';
 import { formatApiError } from '../api/http';
+import { track } from '../utils/track';
 
 const STATUS_TEXT = {
   SUBMITTED: '待派单', ASSIGNED: '已派单', ON_THE_WAY: '上门中', PROCESSING: '处理中',
@@ -228,6 +230,12 @@ const filteredOrders = computed(() => {
     .some((v) => String(v || '').toLowerCase().includes(kw)));
 });
 
+/** 行点击也计入工单热度；按钮自身已有埋点，避免重复 */
+function onRowClick(row, _column, event) {
+  if (event?.target?.closest?.('button, a, .el-button')) return;
+  track('click', { targetType: 'order', targetId: row.id, page: '/orders' });
+}
+
 function categoryName(id) { return CATEGORIES[id] || (id ? `类别#${id}` : '-'); }
 function emergencyText(v) { return EMERGENCY_TEXT[String(v || '').toUpperCase()] || v || '-'; }
 function emergencyTag(v) { return EMERGENCY_TAG[String(v || '').toUpperCase()] || 'info'; }
@@ -241,7 +249,12 @@ function timelineTitle(item) {
     : `创建工单：${statusText(item.toStatus)}`;
 }
 function canCancel(status) { return ['SUBMITTED', 'ASSIGNED', 'ON_THE_WAY', 'PROCESSING'].includes(status); }
-function openDetail(row) { current.value = row; detailVisible.value = true; }
+function openDetail(row) {
+  current.value = row;
+  detailVisible.value = true;
+  // 埋点：查看工单详情，用于画像里的「报修高频」与点击热度
+  track('click', { targetType: 'order', targetId: row.id, page: '/orders' });
+}
 
 async function load() {
   loading.value = true;
