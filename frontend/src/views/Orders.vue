@@ -174,6 +174,7 @@ import { listOrdersByStatus, listOrdersByStudent, fetchOrderProgress, transition
 import { fetchOrderEvaluation, submitEvaluation } from '../api/evaluations';
 import { authState, hasPermission } from '../auth/session';
 import { formatApiError } from '../api/http';
+import { track } from '../utils/track';
 
 const STATUS_TEXT = {
   SUBMITTED: '待派单', ASSIGNED: '已派单', ON_THE_WAY: '上门中', PROCESSING: '处理中',
@@ -241,7 +242,12 @@ function timelineTitle(item) {
     : `创建工单：${statusText(item.toStatus)}`;
 }
 function canCancel(status) { return ['SUBMITTED', 'ASSIGNED', 'ON_THE_WAY', 'PROCESSING'].includes(status); }
-function openDetail(row) { current.value = row; detailVisible.value = true; }
+function openDetail(row) {
+  current.value = row;
+  detailVisible.value = true;
+  // 埋点：查看工单详情，用于画像里的「报修高频」与点击热度
+  track('click', { targetType: 'order', targetId: row.id, page: '/orders' });
+}
 
 async function load() {
   loading.value = true;
