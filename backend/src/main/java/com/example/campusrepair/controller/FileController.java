@@ -1,6 +1,10 @@
 package com.example.campusrepair.controller;
 
+import com.example.campusrepair.exception.ErrorCode;
 import com.example.campusrepair.entity.FileObject;
+import com.example.campusrepair.exception.AuthException;
+import com.example.campusrepair.repository.RepairOrderRepository;
+import com.example.campusrepair.config.AuthContext;
 import com.example.campusrepair.security.RequirePermission;
 import com.example.campusrepair.service.FileStorageService;
 import jakarta.servlet.http.HttpServletResponse;
@@ -33,6 +37,7 @@ import java.util.Map;
 public class FileController {
 
     private final FileStorageService fileStorageService;
+    private final RepairOrderRepository repairOrderRepository;
 
     /** ---------- 大文件：分片上传 ---------- */
 
@@ -41,6 +46,7 @@ public class FileController {
     @RequirePermission("file:upload")
     public Map<String, String> initMultipart(@RequestParam String fileName,
                                              @RequestParam(required = false) Long orderId) {
+        assertOrderOwnerIfStudent(orderId);
         return fileStorageService.initMultipartUpload(fileName, orderId);
     }
 
@@ -58,6 +64,7 @@ public class FileController {
     @RequirePermission("file:upload")
     public FileObject completeMultipart(@PathVariable String uploadId,
                                         @RequestParam(required = false) Long orderId) {
+        assertOrderOwnerIfStudent(orderId);
         return fileStorageService.completeMultipartUpload(uploadId, orderId);
     }
 
@@ -71,6 +78,7 @@ public class FileController {
     @RequirePermission("file:upload")
     public List<FileObject> batchUpload(@RequestParam("files") List<MultipartFile> files,
                                         @RequestParam(required = false) Long orderId) {
+        assertOrderOwnerIfStudent(orderId);
         if (files == null || files.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "files 字段为空");
         }
@@ -83,6 +91,7 @@ public class FileController {
     @GetMapping("/order/{orderId}")
     @RequirePermission("file:read")
     public List<FileObject> listByOrder(@PathVariable Long orderId) {
+        assertOrderOwnerIfStudent(orderId);
         return fileStorageService.listByOrder(orderId);
     }
 
@@ -107,4 +116,16 @@ public class FileController {
         }
         fileStorageService.downloadZip(idList, response);
     }
+    private void assertOrderOwnerIfStudent(Long orderId) {
+        if (orderId == null) return;
+        var roles = AuthContext.roles();
+        if (roles.contains("ADMIN") || roles.contains("MAINTAINER")) return;
+        if (roles.contains("STUDENT")) {
+            var order = repairOrderRepository.findById(orderId).orElse(null);
+            if (order == null || !AuthContext.userId().equals(order.getStudentId())) {
+                throw AuthException.forbidden("无权操作该工单文件", ErrorCode.ORDER_ACCESS_DENIED, "ORDER");
+            }
+        }
+    }
+
 }

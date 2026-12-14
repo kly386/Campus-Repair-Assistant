@@ -5,15 +5,11 @@ import lombok.Data;
 import java.time.LocalDateTime;
 
 /**
- * 维修知识库实体
+ * Knowledge base entity (RAG source).
  *
- * @Description RAG 自助诊断的知识来源。管理员手动录入（MANUAL）或从已完成
- *              工单沉淀（ORDER，阶段三接入）；审核通过（APPROVED）后对学生可见。
- *              embedding 向量列（BLOB）阶段二接入向量化检索时再映射，本实体暂不处理。
- *              对应 knowledge_base 表。
- * @Author 闵娟
- * @Date 2026-11-17
- * @Version 1.0
+ * <p>Stores manual and order-derived knowledge entries. V2 adds structured diagnosis
+ * fields (equipment/fault/symptom/synonyms/causes/safety/self-check/report condition).
+ * Step content is stored in knowledge_step table. Embedding column is legacy/compat only.
  */
 @Entity
 @Table(name = "knowledge_base")
@@ -24,49 +20,96 @@ public class KnowledgeBase {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    /** 标题（可空，检索与展示的补充信息） */
+    /** Optional title for display. */
     @Column(name = "title", length = 100)
     private String title;
 
-    /** 关键词（必填，用于检索与同类条目去重） */
+    /** Keyword (required), used for dedupe/matching. */
     @Column(name = "keyword", nullable = false, length = 100)
     private String keyword;
 
-    /** 问题（必填，故障现象描述） */
+    /** Question (required). */
     @Column(name = "question", nullable = false, length = 255)
     private String question;
 
-    /** 答案（必填，自助解决方案） */
+    /** Answer (required). */
     @Column(name = "answer", nullable = false, columnDefinition = "TEXT")
     private String answer;
 
-    /** 故障类别 ID（逻辑关联 repair_category.id） */
+    /** Category ID (logical FK to repair_category.id). */
     @Column(name = "category_id")
     private Long categoryId;
 
-    /** 来源：MANUAL=手册录入 / ORDER=工单沉淀 */
+    /** Source: MANUAL / ORDER. */
     @Column(name = "source", nullable = false, length = 20)
     private String source;
 
-    /** 来源工单 ID（source=ORDER 时记录，逻辑关联 repair_order.id） */
+    /** Source order ID when source=ORDER. */
     @Column(name = "source_order_id")
     private Long sourceOrderId;
 
-    /** 被评价有帮助次数（原子累加，见 Repository#incrementHelpful） */
+    /** Helpful count (incremented atomically by repository). */
     @Column(name = "helpful", nullable = false)
     private Integer helpful;
 
-    /** 审核状态：PENDING/APPROVED/REJECTED/OFFLINE，学生端仅可见 APPROVED */
+    /** Review status: PENDING/APPROVED/REJECTED/OFFLINE. */
     @Column(name = "review_status", nullable = false, length = 20)
     private String reviewStatus;
 
-    /** 历史向量列（旧 DashScope text-embedding-v4 生成；运行时已改用硅基流动 BAAI/bge-m3 内存向量缓存，此列仅保留兼容） */
+    /** Legacy embedding blob (not exposed to API). */
+    @com.fasterxml.jackson.annotation.JsonIgnore
     @Column(name = "embedding", columnDefinition = "BLOB")
     private byte[] embedding;
 
-    /** 软删标记：0=正常 / 1=已删除（物理不删，历史可追溯） */
+    /** Soft delete flag: false=active, true=deleted. */
     @Column(name = "is_deleted", nullable = false)
     private Boolean isDeleted;
+
+    /* ---------- V2 structured diagnosis fields ---------- */
+
+    /** Equipment type (e.g. air conditioner / water heater / circuit). */
+    @Column(name = "equipment_type", length = 50)
+    private String equipmentType;
+
+    /** Fault type (e.g. not cooling / no hot water). */
+    @Column(name = "fault_type", length = 80)
+    private String faultType;
+
+    /** Normalized symptom description. */
+    @Column(name = "symptom", columnDefinition = "TEXT")
+    private String symptom;
+
+    /** Synonyms JSON string, e.g. ["空调不凉","吹的是热风"]. */
+    @Column(name = "synonyms", columnDefinition = "JSON")
+    private String synonyms;
+
+    /** Possible causes JSON string. */
+    @Column(name = "possible_causes", columnDefinition = "JSON")
+    private String possibleCauses;
+
+    /** Safety level: LOW / MEDIUM / HIGH. */
+    @Column(name = "safety_level", length = 20)
+    private String safetyLevel;
+
+    /** Whether user can do simple self-check (null = unknown). */
+    @Column(name = "self_check_allowed")
+    private Boolean selfCheckAllowed;
+
+    /** Condition when user must report for repair. */
+    @Column(name = "report_condition", columnDefinition = "TEXT")
+    private String reportCondition;
+
+    /** Knowledge content version (increment on edit/rollback). */
+    @Column(name = "content_version", nullable = false)
+    private Integer contentVersion;
+
+    /** Index status: PENDING / READY / FAILED. */
+    @Column(name = "index_status", length = 20)
+    private String indexStatus;
+
+    /** Last index success/failure time. */
+    @Column(name = "index_modified_at")
+    private LocalDateTime indexModifiedAt;
 
     @Column(name = "gmt_create")
     private LocalDateTime gmtCreate;

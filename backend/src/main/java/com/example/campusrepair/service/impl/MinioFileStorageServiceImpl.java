@@ -2,8 +2,12 @@ package com.example.campusrepair.service.impl;
 
 import com.example.campusrepair.config.MinioProperties;
 import com.example.campusrepair.datasource.Slave;
+import com.example.campusrepair.exception.ErrorCode;
 import com.example.campusrepair.entity.FileObject;
+import com.example.campusrepair.exception.AuthException;
 import com.example.campusrepair.repository.FileObjectRepository;
+import com.example.campusrepair.repository.RepairOrderRepository;
+import com.example.campusrepair.config.AuthContext;
 import com.example.campusrepair.service.FileStorageService;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
@@ -78,6 +82,7 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
     private final MinioProperties minioProperties;
     private final FileObjectRepository fileObjectRepository;
     private final JdbcTemplate jdbcTemplate;
+    private final RepairOrderRepository repairOrderRepository;
 
     /** 客户端可选注入：容器未运行/配置缺失时为 null，接口层给出明确提示而不是启动失败 */
     @Autowired(required = false)
@@ -94,10 +99,12 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
 
     public MinioFileStorageServiceImpl(MinioProperties minioProperties,
                                        FileObjectRepository fileObjectRepository,
-                                       JdbcTemplate jdbcTemplate) {
+                                       JdbcTemplate jdbcTemplate,
+                                       RepairOrderRepository repairOrderRepository) {
         this.minioProperties = minioProperties;
         this.fileObjectRepository = fileObjectRepository;
         this.jdbcTemplate = jdbcTemplate;
+        this.repairOrderRepository = repairOrderRepository;
     }
 
     /** ============================== 小文件：批量上传 ============================== */
@@ -351,6 +358,7 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
         requireMinioReady();
         FileObject meta = fileObjectRepository.findById(fileId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "文件不存在: " + fileId));
+        assertFileReadable(meta);
         long expireSec = Math.max(60, expireSeconds());
         try {
             String url = s3Presigner.presignGetObject(GetObjectPresignRequest.builder()
@@ -372,8 +380,9 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
     }
 
     @Override
-    @Slave // 演示读写分离：附件列表查询路由到从库
+    @Slave // 文件列表查询走从库
     public List<FileObject> listByOrder(Long orderId) {
+        assertOrderReadable(orderId);
         return fileObjectRepository.findByOrderId(orderId);
     }
 
@@ -384,6 +393,23 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
         if (metas.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "没有可下载的文件");
         }
+        for (FileObject meta : metas) {
+            assertFileReadable(meta);
+        }
+        // 简单配额保护：避免超大批量打包占用过多带宽/内存
+        final int maxFiles = 50;
+        final long maxTotalBytes = 200L * 1024 * 1024; // 200MB
+        if (metas.size() > maxFiles) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "单次最多打包 " + maxFiles + " 个文件");
+        }
+        long total = 0;
+        for (FileObject meta : metas) {
+            if (meta.getFileSize() != null && meta.getFileSize() > 0) total += meta.getFileSize();
+        }
+        if (total > maxTotalBytes) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "打包文件总大小超出限制（200MB）");
+        }
+
         String zipName = "campus-repair-files-" + System.currentTimeMillis() + ".zip";
         response.setContentType(MediaType.APPLICATION_OCTET_STREAM_VALUE);
         response.setHeader("Content-Disposition", "attachment; filename*=UTF-8''"
@@ -391,14 +417,16 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
         try (java.util.zip.ZipOutputStream zipStream = new java.util.zip.ZipOutputStream(
                 response.getOutputStream())) {
             byte[] buffer = new byte[8192];
+            java.util.Set<String> usedNames = new java.util.HashSet<>();
             for (FileObject meta : metas) {
-                // 边从 MinIO 拉流边写进 ZIP，不在内存里攒整个包
+                // 流式从 MinIO 写入 ZIP，不在内存中拼接完整文件
                 try (ResponseInputStream<GetObjectResponse> object = s3Client.getObject(
                         GetObjectRequest.builder()
                                 .bucket(minioProperties.getBucket())
                                 .key(meta.getObjectKey())
                                 .build())) {
-                    zipStream.putNextEntry(new java.util.zip.ZipEntry(meta.getFileName()));
+                    String entryName = safeZipEntryName(meta.getFileName(), meta.getId(), usedNames);
+                    zipStream.putNextEntry(new java.util.zip.ZipEntry(entryName));
                     int n;
                     while ((n = object.read(buffer)) != -1) {
                         zipStream.write(buffer, 0, n);
@@ -407,6 +435,8 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
                 }
             }
             zipStream.finish();
+        } catch (ResponseStatusException e) {
+            throw e;
         } catch (Exception e) {
             log.error("ZIP 打包下载失败: ids={}", ids, e);
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
@@ -414,7 +444,26 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
         }
     }
 
-    /** ============================== 内部工具 ============================== */
+    private String safeZipEntryName(String original, Long id, java.util.Set<String> usedNames) {
+        String name = (original == null || original.isBlank()) ? ("file-" + id) : original;
+        name = name.replace("\\", "/");
+        if (name.contains("/")) {
+            name = name.substring(name.lastIndexOf('/') + 1);
+        }
+        name = name.replaceAll("[\\r\\n\\t]", "_");
+        name = name.replaceAll("[\\\\/:*?\"<>|]", "_");
+        if (name.isBlank()) name = "file-" + id;
+        String base = name;
+        int dot = base.lastIndexOf('.');
+        String prefix = dot > 0 ? base.substring(0, dot) : base;
+        String suffix = dot > 0 ? base.substring(dot) : "";
+        String candidate = base;
+        int i = 1;
+        while (!usedNames.add(candidate.toLowerCase())) {
+            candidate = prefix + "-" + id + "-" + (i++) + suffix;
+        }
+        return candidate;
+    }
 
     private void requireMinioReady() {
         if (s3Client == null || s3Presigner == null) {
@@ -466,4 +515,21 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
         int idx = objectKey.lastIndexOf('/');
         return idx < 0 ? objectKey : objectKey.substring(idx + 1);
     }
+    private void assertOrderReadable(Long orderId) {
+        if (orderId == null) return;
+        var roles = AuthContext.roles();
+        if (roles.contains("ADMIN") || roles.contains("MAINTAINER")) return;
+        if (roles.contains("STUDENT")) {
+            var order = repairOrderRepository.findById(orderId).orElse(null);
+            if (order == null || !AuthContext.userId().equals(order.getStudentId())) {
+                throw AuthException.forbidden("无权访问该工单文件", ErrorCode.ORDER_ACCESS_DENIED, "ORDER");
+            }
+        }
+    }
+
+    private void assertFileReadable(FileObject meta) {
+        if (meta == null) return;
+        assertOrderReadable(meta.getOrderId());
+    }
+
 }

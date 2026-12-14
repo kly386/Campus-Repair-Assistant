@@ -18,17 +18,10 @@ import java.util.Base64;
 import java.util.Map;
 
 /**
- * WebSocket 握手鉴权
+ * WebSocket handshake auth.
  *
- * @Description 浏览器 new WebSocket() 不能设置 Authorization 头，也不能用 URL query
- *              传 token（会进 Nginx access log），所以走 Sec-WebSocket-Protocol：
- *              campus-diag.&lt;base64url(access_token)&gt;.&lt;base64url(client_fp)&gt;
- *              校验链路与 HTTP 的 AuthInterceptor 完全一致：JwtUtil.parse →
- *              TokenSessionService.validateAccess(claims, sha256(指纹))。
- *              握手成功必须回显子协议，否则浏览器会直接关闭连接。
- * @Author 闵娟
- * @Date 2026-11-23
- * @Version 1.0
+ * Protocol: campus-diag.<base64url(access_token)>.<base64url(client_fp)>
+ * Validation path matches HTTP AuthInterceptor: JwtUtil.parse + TokenSessionService.validateAccess.
  */
 @Slf4j
 @Component
@@ -36,8 +29,10 @@ import java.util.Map;
 public class DiagnosisHandshakeInterceptor implements HandshakeInterceptor {
 
     private static final String PROTOCOL_PREFIX = "campus-diag.";
-    private static final String ATTR_USER_ID = "userId";
-    private static final String ATTR_SESSION_ID = "sessionId";
+    public static final String ATTR_USER_ID = "userId";
+    public static final String ATTR_SESSION_ID = "sessionId";
+    public static final String ATTR_ACCESS_TOKEN = "accessToken";
+    public static final String ATTR_CLIENT_FP = "clientFingerprint";
 
     private final JwtUtil jwtUtil;
     private final TokenSessionService tokenSessionService;
@@ -47,7 +42,7 @@ public class DiagnosisHandshakeInterceptor implements HandshakeInterceptor {
                                    WebSocketHandler wsHandler, Map<String, Object> attributes) {
         String protocols = request.getHeaders().getFirst("Sec-WebSocket-Protocol");
         if (protocols == null || protocols.isBlank()) {
-            reject(response, HttpStatus.UNAUTHORIZED, "缺少 WebSocket 子协议");
+            reject(response, HttpStatus.UNAUTHORIZED, "Missing WebSocket auth protocol");
             return false;
         }
         String protocol = java.util.Arrays.stream(protocols.split(","))
@@ -56,33 +51,36 @@ public class DiagnosisHandshakeInterceptor implements HandshakeInterceptor {
                 .findFirst()
                 .orElse(null);
         if (protocol == null) {
-            reject(response, HttpStatus.UNAUTHORIZED, "WebSocket 子协议不合法");
+            reject(response, HttpStatus.UNAUTHORIZED, "Invalid WebSocket auth protocol");
             return false;
         }
 
         try {
             String[] parts = protocol.split("\\.");
             if (parts.length != 3) {
-                throw new IllegalArgumentException("子协议格式错误");
+                throw new IllegalArgumentException("Invalid auth protocol format");
             }
             String accessToken = decode(parts[1]);
             String clientFingerprint = decode(parts[2]);
             Claims claims = jwtUtil.parse(accessToken);
             if (claims == null) {
-                throw new IllegalArgumentException("登录已失效");
+                throw new IllegalArgumentException("Invalid login token");
             }
-            // 登录时 RequestUtils.clientInfo() 存的是 sha256(上报指纹)，这里必须用同样的算法
+            // Login uses RequestUtils.clientInfo() which hashes the reported fingerprint.
             TokenSessionService.CurrentSession session =
                     tokenSessionService.validateAccess(claims, RequestUtils.sha256(clientFingerprint));
 
             attributes.put(ATTR_USER_ID, session.userId());
             attributes.put(ATTR_SESSION_ID, session.sessionId());
-            // 子协议必须回显，否则浏览器按 RFC6455 直接断开
+            // Store for continued auth checks on each WS message (P1-6).
+            attributes.put(ATTR_ACCESS_TOKEN, accessToken);
+            attributes.put(ATTR_CLIENT_FP, RequestUtils.sha256(clientFingerprint));
+            // Echo selected protocol (required by RFC6455)
             response.getHeaders().set("Sec-WebSocket-Protocol", protocol);
             return true;
         } catch (Exception e) {
-            log.warn("WebSocket 握手鉴权失败: {}", e.getMessage());
-            reject(response, HttpStatus.UNAUTHORIZED, "登录已失效，请重新登录");
+            log.warn("WebSocket handshake auth failed: {}", e.getMessage());
+            reject(response, HttpStatus.UNAUTHORIZED, "Login expired, please sign in again");
             return false;
         }
     }
@@ -90,7 +88,7 @@ public class DiagnosisHandshakeInterceptor implements HandshakeInterceptor {
     @Override
     public void afterHandshake(ServerHttpRequest request, ServerHttpResponse response,
                                WebSocketHandler wsHandler, Exception exception) {
-        // 无需额外处理；握手失败的原因已在 beforeHandshake 里写入响应头
+        // no-op
     }
 
     private String decode(String value) {

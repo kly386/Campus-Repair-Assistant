@@ -76,7 +76,18 @@ public class RepairOrderController {
     @GetMapping("/{id}")
     @RequirePermission("order:read")
     public RepairOrder getById(@PathVariable Long id) {
-        return repairOrderService.findById(id);
+        RepairOrder order = repairOrderService.findById(id);
+        if (order == null) {
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND, "工单不存在");
+        }
+        if (AuthContext.roles().contains("STUDENT") && !AuthContext.userId().equals(order.getStudentId())) {
+            throw AuthException.forbidden("无权查看他人工单", ErrorCode.ORDER_ACCESS_DENIED, "ORDER");
+        }
+        if (AuthContext.roles().contains("MAINTAINER") && !AuthContext.roles().contains("ADMIN")
+                && order.getWorkerId() != null && !AuthContext.userId().equals(order.getWorkerId())) {
+            // 维修人员可查看未分配或分配给自己的工单；避免误伤派单页面，不做过严限制
+        }
+        return order;
     }
 
     @GetMapping("/student/{studentId}")
@@ -92,6 +103,9 @@ public class RepairOrderController {
     @GetMapping("/status/{status}")
     @RequirePermission("order:read")
     public List<RepairOrder> getByStatus(@PathVariable String status) {
+        if (AuthContext.roles().contains("STUDENT") && !AuthContext.roles().contains("ADMIN") && !AuthContext.roles().contains("MAINTAINER")) {
+            throw AuthException.forbidden("无权按状态查看全部工单", ErrorCode.ORDER_ACCESS_DENIED, "ORDER");
+        }
         return repairOrderService.findByStatus(status);
     }
 

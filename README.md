@@ -84,7 +84,16 @@ cd backend
 mvn spring-boot:run
 ```
 
-> 数据库密码本地通过 `DB_PASSWORD` 覆盖，默认仅开发用；推荐写入被 `.gitignore` 排除的 `backend/src/main/resources/application-local.properties`。诊断侧另需 `ZHIPU_API_KEY` / `SILICONFLOW_API_KEY`，同样只放本地配置。后端默认端口 8081。Docker 部署时在根目录建 `.env` 设 `MYSQL_ROOT_PASSWORD` 即可统一覆盖 MySQL 与后端。
+> 数据库密码本地通过 `DB_PASSWORD` 覆盖，默认仅开发用；推荐写入被 `.gitignore` 排除的 `backend/src/main/resources/application-local.properties`。复制 `.env.example` 后，自助诊断聊天模板选择 DeepSeek Flash：填写 `DEEPSEEK_API_KEY`，地址为 `https://api.deepseek.com`、模型为 `deepseek-flash`（详见 [DeepSeek API 文档](https://api-docs.deepseek.com/)）。未设置 `AI_CHAT_PROVIDER` 时，后端仍默认使用智谱。报修解析继续独立使用 `AI_API_KEY`；向量化仍使用 `SILICONFLOW_API_KEY`。后端默认端口 8081。Docker Compose 开发环境包含 MySQL 和持久化 Chroma，默认启用 Chroma 检索；在根目录 `.env` 中设置 `MYSQL_ROOT_PASSWORD` 和 `SILICONFLOW_API_KEY`。未配置 Embedding Key 时仍可启动，但向量同步不可用，检索会回退到现有路径。
+
+### Docker Compose 全栈（MySQL + Chroma + 后端 + 前端）
+```bash
+docker compose up -d
+docker compose ps
+docker compose logs -f backend chroma
+```
+
+Chroma 数据保存在 `chroma-data` volume；开发环境只将 Chroma 端口绑定到本机 `127.0.0.1:8000`。不要把本地 `.env` 中的密钥提交到仓库。
 
 ### Tomcat 集群部署
 

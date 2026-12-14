@@ -4,7 +4,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
- * 智谱 GLM-4-Flash 流式对话服务
+ * 自助诊断流式对话服务。
  *
  * @Description OpenAI 兼容 SSE 接口，逐块回调增量文本。
  *              aborted 由调用方传入：读取上游流时每块都检查，
@@ -13,7 +13,7 @@ import java.util.function.Consumer;
  * @Date 2026-11-24
  * @Version 1.0
  */
-public interface ZhipuChatStreamService {
+public interface DiagnosisChatStreamService {
 
     /**
      * @param systemPrompt 系统指令

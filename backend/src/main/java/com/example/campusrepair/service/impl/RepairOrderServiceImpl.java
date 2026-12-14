@@ -44,36 +44,53 @@ public class RepairOrderServiceImpl implements RepairOrderService {
     @Override
     public RepairOrder createOrder(RepairOrder order) {
         LocalDateTime now = LocalDateTime.now();
-        order.setGmtCreate(now);
-        order.setGmtModified(now);
-        if (order.getStatus() == null) {
-            order.setStatus("SUBMITTED");
-        }
-        // 报修人：以当前登录用户为准，防止前端伪造/漏传
-        if (order.getStudentId() == null) {
-            order.setStudentId(AuthContext.userId());
-        }
-        // 工单号：RO + 时间戳 + 3位随机，冲突概率可忽略
-        if (!StringUtils.hasText(order.getOrderNo())) {
-            order.setOrderNo("RO" + now.format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"))
-                    + String.format("%03d", ORDER_RANDOM.nextInt(1000)));
-        }
-        // 幂等键：前端未传则生成（保证唯一索引不炸，防重由前端生成时承担）
-        if (!StringUtils.hasText(order.getIdempotencyKey())) {
-            order.setIdempotencyKey("auto-" + java.util.UUID.randomUUID());
-        }
-        // 紧急度规范化为大写枚举（前端可能传小写）
-        order.setEmergencyLevel(normalizeEmergency(order.getEmergencyLevel()));
-        // 乐观锁版本号：新单固定 0
-        if (order.getVersion() == null) {
-            order.setVersion(0);
-        }
-        RepairOrder saved = repairOrderRepository.save(order);
+        RepairOrder safe = new RepairOrder();
+        safe.setGmtCreate(now);
+        safe.setGmtModified(now);
+        safe.setStatus("SUBMITTED");
 
-        // 消息队列：提交即发消息立即返回，自动派单由后台消费者异步完成（异步解耦 + 削峰）。
-        // 派单失败不影响提交结果，工单仍保留在 SUBMITTED 待派单池，可手动批量派单兜底。
+        // 强制归属当前登录用户（防止伪造 studentId）
+        Long currentUserId = AuthContext.userId();
+        boolean isAdmin = AuthContext.roles().contains("ADMIN");
+        if (isAdmin && order.getStudentId() != null) {
+            safe.setStudentId(order.getStudentId());
+        } else {
+            safe.setStudentId(currentUserId);
+        }
+
+        // 仅允许白名单字段
+        safe.setTitle(order.getTitle());
+        safe.setDescription(order.getDescription());
+        safe.setBuilding(order.getBuilding());
+        safe.setRoom(order.getRoom());
+        safe.setCategoryId(order.getCategoryId());
+        safe.setContactPhone(order.getContactPhone());
+        safe.setBackupPhone(order.getBackupPhone());
+        safe.setAppointmentTime(order.getAppointmentTime());
+
+        // 订单号
+        if (!StringUtils.hasText(order.getOrderNo())) {
+            safe.setOrderNo("RO" + now.format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"))
+                    + String.format("%03d", ORDER_RANDOM.nextInt(1000)));
+        } else {
+            safe.setOrderNo(order.getOrderNo());
+        }
+        // 幂等键
+        if (!StringUtils.hasText(order.getIdempotencyKey())) {
+            safe.setIdempotencyKey("auto-" + java.util.UUID.randomUUID());
+        } else {
+            safe.setIdempotencyKey(order.getIdempotencyKey());
+        }
+        // 优先级规范化
+        safe.setEmergencyLevel(normalizeEmergency(order.getEmergencyLevel()));
+        // 版本号
+        safe.setVersion(0);
+
+        RepairOrder saved = repairOrderRepository.save(safe);
+
+        // 提交后异步派单
         orderMessageQueue.send(new OrderMessage(OrderMessage.ORDER_SUBMITTED, saved.getId()));
-        // 流计算旁路：发布工单创建事件（默认关闭，失败不影响提交）
+        // 埋点/流事件（失败不影响）
         streamEventPublisher.publishSubmitted(saved);
         return saved;
     }
@@ -88,8 +105,38 @@ public class RepairOrderServiceImpl implements RepairOrderService {
 
     @Override
     public RepairOrder updateOrder(RepairOrder order) {
-        order.setGmtModified(LocalDateTime.now());
-        return repairOrderRepository.save(order);
+        if (order == null || order.getId() == null) {
+            throw new IllegalArgumentException("工单ID不能为空");
+        }
+        RepairOrder existing = repairOrderRepository.findById(order.getId()).orElse(null);
+        if (existing == null) {
+            throw new IllegalArgumentException("工单不存在");
+        }
+        boolean isAdmin = AuthContext.roles().contains("ADMIN");
+        boolean isMaintainer = AuthContext.roles().contains("MAINTAINER");
+        boolean isStudent = AuthContext.roles().contains("STUDENT");
+        if (isStudent && !isAdmin && !AuthContext.userId().equals(existing.getStudentId())) {
+            throw com.example.campusrepair.exception.AuthException.forbidden("无权修改他人工单",
+                    com.example.campusrepair.exception.ErrorCode.ORDER_ACCESS_DENIED, "ORDER");
+        }
+        // 白名单字段更新（防止批量赋值）
+        if (StringUtils.hasText(order.getTitle())) existing.setTitle(order.getTitle());
+        if (StringUtils.hasText(order.getDescription())) existing.setDescription(order.getDescription());
+        if (StringUtils.hasText(order.getBuilding())) existing.setBuilding(order.getBuilding());
+        if (StringUtils.hasText(order.getRoom())) existing.setRoom(order.getRoom());
+        if (order.getCategoryId() != null) existing.setCategoryId(order.getCategoryId());
+        if (order.getContactPhone() != null) existing.setContactPhone(order.getContactPhone());
+        if (order.getBackupPhone() != null) existing.setBackupPhone(order.getBackupPhone());
+        if (order.getAppointmentTime() != null) existing.setAppointmentTime(order.getAppointmentTime());
+        if (order.getEmergencyLevel() != null) existing.setEmergencyLevel(normalizeEmergency(order.getEmergencyLevel()));
+        // 仅更新允许的字段
+        if (isAdmin || isMaintainer) {
+            if (order.getWorkerId() != null) existing.setWorkerId(order.getWorkerId());
+            // status changes should go through transition API; keep updateOrder from changing status
+        }
+        // 禁止通过通用更新接口修改：studentId/status/rating/feedback/confirmTime/finishTime/orderNo/idempotencyKey/version
+        existing.setGmtModified(LocalDateTime.now());
+        return repairOrderRepository.save(existing);
     }
 
     @Override
