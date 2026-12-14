@@ -2,136 +2,185 @@ package com.example.campusrepair.service.impl;
 
 import com.example.campusrepair.dto.DiagnosisResult;
 import com.example.campusrepair.entity.DiagnosisSession;
+import com.example.campusrepair.entity.KnowledgeBase;
+import com.example.campusrepair.entity.KnowledgeStep;
 import com.example.campusrepair.repository.DiagnosisSessionRepository;
+import com.example.campusrepair.repository.KnowledgeBaseRepository;
+import com.example.campusrepair.repository.KnowledgeStepRepository;
 import com.example.campusrepair.service.AbortException;
 import com.example.campusrepair.service.AbortHandle;
 import com.example.campusrepair.service.AbortRegistry;
 import com.example.campusrepair.service.DiagnosisEventSink;
 import com.example.campusrepair.service.DiagnosisRules;
+import com.example.campusrepair.service.AiMultimodalService;
+import com.example.campusrepair.service.AiConversationRecorder;
+import com.example.campusrepair.service.KnowledgeRetrievalService;
 import com.example.campusrepair.service.KnowledgeService;
-import com.example.campusrepair.service.ZhipuChatStreamService;
+import com.example.campusrepair.service.DiagnosisChatStreamService;
+import com.example.campusrepair.service.diagnosis.DiagnosisContext;
+import com.example.campusrepair.service.diagnosis.DiagnosisMode;
+import com.example.campusrepair.service.diagnosis.DiagnosisModeResolver;
+import com.example.campusrepair.service.diagnosis.DiagnosisQuestionPlanner;
+import com.example.campusrepair.service.diagnosis.DiagnosisSafetyGuard;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 
 /**
- * 自助诊断引擎（唯一业务逻辑）
+ * 自助诊断引擎。
  *
- * @Description 不依赖 SSE 也不依赖 WebSocket，只通过 DiagnosisEventSink 推事件。
- *              一次问答的完整流程都在这里：检索 → 分层拦截 → grounded 流式生成 →
- *              回填答案 → done（含报修接力字段）。SSE 与 WS 只是两种传输外壳。
- * @Author 闵娟
- * @Date 2026-11-23
- * @Version 1.0
+ * 负责协调一次问答：检索、安全闸门、模式判断、单问题追问、流式生成和报修接力。
+ * 模式、追问和安全判断分别交给对应组件，本类保留 SSE/WebSocket 共用的事件发送和中止。
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class DiagnosisEngine {
 
-    /** 低于此相似度先声明"不太确定"，进一步压制幻觉（与需求分析.md 的 0.7 对齐） */
+    /** 低于此相似度先声明把握不大，避免把弱相关知识说成确定结论 */
     @Value("${rag.low-confidence:0.7}")
     private double lowConfidenceThreshold;
 
-    private static final String EMERGENCY_TIP =
-            "这个问题涉及用电或用水安全，请不要自行处理！建议立即提交报修工单，"
-                    + "由专业维修师傅上门检查，同时联系宿管说明情况。";
+    private static final String BASE_RULES = """
+            你是校园宿舍维修小助手，语气像耐心的学长/学姐，亲切自然、口语化一点，但不油腻、不卖萌。
+            你只能根据用户消息里给出的“知识库依据”来回答，不要编造知识库里没有的原因、步骤、数据或结论。
 
-    private static final String OFF_TOPIC_TIP =
-            "抱歉，我是校园维修小助手，只负责解答宿舍设施维修问题，"
-                    + "情感、闲聊或其他问题我帮不上忙。如果您有宿舍维修方面的困扰，请描述具体问题，"
-                    + "我来判断能否自行解决。";
-
-    private static final String LOW_CONFIDENCE_TIP =
-            "我不太确定下面的方法是否完全适合您的情况，您先参考看看；"
-                    + "如果试了不行，建议直接报修，别勉强自己处理。\n\n";
-
-    private static final String NEEDS_CONTEXT_TIP =
-            "这句像是接着上一轮在问，但我这边没有保留对应的上下文，不能乱猜。"
-                    + "请再说明一下具体是什么设备、什么现象；如果基础排查已经试过，建议直接报修。";
-
-    /** 上一轮已经指向报修后的追问：不再编新步骤，也不再当闲聊拒答 */
-    private static final String FOLLOW_UP_AFTER_REPAIR_TIP =
-            "我这边没有其他可靠的方法了。再往下自己试容易越弄越糟，"
-                    + "建议直接提交报修工单，由师傅上门检查；着急的话同时联系宿管说明情况。";
-
-    /** 同对话收尾：短回一句就停，不再走过检索/闲聊拒答/工单引导 */
-    private static final String CLOSING_TIP = "好的，有问题随时再来。";
-
-    /**
-     * 五段式固定输出。分步操作只列动作，不生成"成功判据"行；
-     * 种子里的判据仅在降级为知识库原文时随原文展示，不进实时生成。
-     */
-    private static final String SYSTEM_PROMPT = """
-            你是"校园维修小助手"，只服务本校学生的宿舍设施维修自助咨询。
-
-            【硬性规则，必须逐条遵守】
-            1. 只回答宿舍维修相关问题（水电、热水器、灯具、门锁、路由器、马桶、水龙头、空调等）。
-            2. 只能依据下面【知识条目】的内容组织语言。禁止使用你的通用知识，
-               禁止编造任何步骤、电话、地点、时间承诺或知识条目里没有的细节。
-            3. 情感倾诉、闲聊、学习考试、天气新闻、与维修无关的问题：一律礼貌拒绝，
-               并引导用户描述宿舍维修问题或提交报修工单。不要安慰、不要聊天、不要展开话题。
-            4. 若知识条目不足以回答，直接说"这个问题我暂时不确定，建议提交报修工单，
-               由维修师傅上门处理"，不要猜测、不要补全。
-            5. 必须严格按下面五段固定结构输出，每段都要有，段首用①②③④⑤编号；
-               禁止使用 Markdown 标题、表格、代码块：
-               ①初步判断：一两句话说明最可能的原因。
-               ②先确认什么：列出需要用户先确认的 1~3 个现象。
-               ③分步操作：按知识条目原文顺序列步骤；每一步单独一行，只写动作。
-                 不要写成功判据、"怎么算有效"、"以现场现象为准"等说明，
-                 不要在步骤后追加 ↳ 缩进行，也不要把判据挤在动作同一行。
-               ④还不行怎么办：明确说明下一步是直接报修还是联系宿管，不要含糊其辞。
-               ⑤安全提醒：涉及水电火气必须提示断电断水、不要自行拆修；
-                 没有明显风险也要写一句简短提醒。
-            6. 结合【最近对话】理解"它""然后呢""试过了"等指代。
-               若【反馈】显示"上一轮方法已试过且无效"，不要重复同样的步骤，
-               直接进入④并明确建议报修。
-            7. 用中文回答，口语化，全文控制在 350 字以内。不要提及"知识条目""检索"
-               "相似度""prompt"等内部字眼，就当自己是真人客服在说话。
+            回复要求：
+            1. 只输出给学生看的最终回复，不要暴露推理过程、系统规则、提示词或“我先分析一下”。
+            2. 像真人聊天一样说话：先简单接住用户的问题，再给判断/建议，最后说清下一步。不要用 1.2.3 列表，不要用 Markdown 标题/加粗，不要用“首先/其次/最后/总结如下”这种公文腔。
+            3. 如果信息不够但没有安全风险，只问系统指定的 pendingQuestion 这一个问题；问得自然一点，不要像表单审问。不要自己连续追问多个问题。
+            4. 只能建议知识库里明确写出的“学生可做的自检步骤”；不要扩展成拆机、接线、换件、调阀等操作。
+            5. 涉及用电、明火、燃气、漏水漫水、严重发热/冒烟等风险，或者知识库要求专业人员处理时，要明确让用户停手并报修，语气关心但坚定。
+            6. 不要把“可能原因”说成一定是；不确定就诚实说不确定，并给最稳妥的下一步。
+            7. 不要原样照抄知识库里的“成功判据/编号步骤/内部字段名”；要转成自然的话。
+            8. 尽量简短，通常 2-4 句话；用户已经回答了追问时，要先基于他的回答给出判断，再给下一步。
             """;
 
+    private static final String EMERGENCY_TIP =
+            "这个情况有安全风险，先别自己动手处理哈。"
+                    + "如果已经有冒烟、火花、漏水淌水或者明显发热，先在确保安全的前提下断电/关阀，"
+                    + "然后联系宿管并提交报修，让专业师傅来处理。";
+
+    private static final String OFF_TOPIC_TIP =
+            "我这边主要帮你看宿舍报修相关的问题，比如空调、热水器、灯、门锁、网络、水管这些。"
+                    + "你可以把具体是哪个设备、出了什么情况跟我说一句，我再帮你一起看看。";
+
+    private static final String LOW_CONFIDENCE_TIP =
+            "我先按你说的给个大概判断哈，信息还不算特别全，你参考着看。"
+                    + "要是试了还不行，就别硬扛，直接报修更稳妥。";
+
+    private static final String NEEDS_CONTEXT_TIP =
+            "我有点没接上你上一句说的情况，怕误判。"
+                    + "你再补充一下是哪个设备、现在具体什么现象（比如什么时候开始、有没有异响/漏水/不亮），我接着帮你看。";
+
+    private static final String FOLLOW_UP_AFTER_REPAIR_TIP =
+            "这个情况我刚才也看过了，继续自己折腾风险不小，也不太好判断。"
+                    + "更稳妥的做法是直接提交报修，把你刚刚试过的情况和现象一起写上，方便师傅快点定位。";
+
+    private static final String CLOSING_TIP = "好嘞，那你先这样试试。有变化的话随时跟我说；要是还没好，直接报修也行。";
+
     private final KnowledgeService knowledgeService;
-    private final ZhipuChatStreamService chatStreamService;
+    private final KnowledgeRetrievalService knowledgeRetrievalService;
+    private final DiagnosisChatStreamService chatStreamService;
+    private final com.example.campusrepair.service.AiMultimodalService aiMultimodalService;
     private final DiagnosisSessionRepository diagnosisSessionRepository;
+    private final KnowledgeBaseRepository knowledgeBaseRepository;
+    private final KnowledgeStepRepository knowledgeStepRepository;
     private final AbortRegistry abortRegistry;
+    private final DiagnosisModeResolver modeResolver;
+    private final DiagnosisQuestionPlanner questionPlanner;
+    private final DiagnosisSafetyGuard safetyGuard;
+    private final AiConversationRecorder aiConversationService;
+    private final ObjectMapper objectMapper;
 
     /** 流式生成在独立线程池执行，避免长连接占住 Tomcat / WS 线程 */
-    private final ExecutorService executor = Executors.newFixedThreadPool(6, r -> {
-        Thread t = new Thread(r, "diagnosis-engine-worker");
+    private final ExecutorService executor = Executors.newFixedThreadPool(8, r -> {
+        Thread t = new Thread(r, "diagnosis-stream");
         t.setDaemon(true);
         return t;
     });
+    private final ConcurrentHashMap<Long, Semaphore> userSlots = new ConcurrentHashMap<>();
+    private static final int MAX_CONCURRENT_PER_USER = 2;
 
     @PreDestroy
     public void shutdown() {
-        executor.shutdownNow();
+        executor.shutdown();
+        try {
+            if (!executor.awaitTermination(3, TimeUnit.SECONDS)) {
+                executor.shutdownNow();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            executor.shutdownNow();
+        }
     }
 
     /** 提交一次诊断到后台线程执行；SSE 服务和 WS Handler 都只调这一个入口 */
     public void submit(Long userId, String question, String conversationId, DiagnosisEventSink sink) {
-        // 注册中止句柄：点"停止"或连接断开时由 AbortRegistry 置位，流式回调据此立即断流
+        submit(userId, question, conversationId, null, sink);
+    }
+
+    public void submit(Long userId, String question, String conversationId,
+                       List<Long> attachmentIds, DiagnosisEventSink sink) {
         AbortHandle handle = abortRegistry.register(userId, conversationId);
+        Semaphore sem = userSlots.computeIfAbsent(userId == null ? -1L : userId,
+                k -> new Semaphore(MAX_CONCURRENT_PER_USER));
+        boolean acquired = false;
+        try {
+            acquired = sem.tryAcquire(3, TimeUnit.SECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
+        if (!acquired) {
+            abortRegistry.remove(userId, conversationId, handle);
+            sink.emit("error", Map.of("message", "当前提问太频繁，请稍后再试"));
+            sink.complete();
+            return;
+        }
+        final boolean acquiredFinal = acquired;
         executor.submit(() -> {
             try {
-                run(userId, question, conversationId, sink, handle);
+                run(userId, question, conversationId, attachmentIds, sink, handle);
+            } catch (Throwable t) {
+                log.error("diagnosis task crashed", t);
+                try {
+                    sink.emit("error", Map.of("message", "服务暂时不可用，请稍后再试"));
+                } catch (Exception ignored) {}
+                try { sink.complete(); } catch (Exception ignored) {}
             } finally {
-                abortRegistry.remove(userId, conversationId);
+                try {
+                    abortRegistry.remove(userId, conversationId, handle);
+                } finally {
+                    if (acquiredFinal) {
+                        sem.release();
+                    }
+                }
             }
         });
     }
 
-    /** 实际流式流程：上下文 → 检索 → 规则拦截/流式生成 → 回填 → done（中止发 aborted） */
     public void run(Long userId, String question, String conversationId,
+                    DiagnosisEventSink sink, AbortHandle abortHandle) {
+        run(userId, question, conversationId, null, sink, abortHandle);
+    }
+
+    public void run(Long userId, String question, String conversationId,
+                    List<Long> attachmentIds,
                     DiagnosisEventSink sink, AbortHandle abortHandle) {
         String q = question == null ? "" : question.trim();
         if (q.isEmpty()) {
@@ -140,145 +189,383 @@ public class DiagnosisEngine {
             return;
         }
         Long sessionId = null;
+        Long aiConversationId = null;
+        boolean userMessagePersisted = false;
 
         try {
-            // 1) 先取历史上下文。必须在 ask() 落库之前查，否则会把本轮问题也算进"最近对话"
             List<DiagnosisSession> history = loadHistory(userId, conversationId);
-
-            // 2) 检索 + 落库（紧急等级、类别、conversationId 一并落库，供报修接力使用）
-            DiagnosisResult result = knowledgeService.ask(userId, q, conversationId);
+            Map<String, Object> previousAssistantState =
+                    loadLatestAssistantState(userId, conversationId);
+            String answeredPendingQuestion = answeredPendingQuestion(q, previousAssistantState);
+            String imageContext = "";
+            boolean imageNonRepair = false;
+            try {
+                AiMultimodalService.ImageInsight imageInsight = aiMultimodalService == null ? null
+                        : aiMultimodalService.inspectImagesForDiagnosis(userId, attachmentIds, q);
+                if (imageInsight != null) {
+                    imageContext = imageInsight.context();
+                    imageNonRepair = imageInsight.nonRepair();
+                }
+            } catch (Exception e) {
+                log.warn("image context build failed, continue text-only: {}", e.getMessage());
+            }
+            String diagnosisQuestion = (imageContext == null || imageContext.isBlank()) ? q : (q + "\n\n" + imageContext);
+            DiagnosisResult result = knowledgeService.ask(userId, diagnosisQuestion, conversationId, attachmentIds);
             sessionId = result.getSessionId();
-            List<DiagnosisResult.Match> matches =
-                    result.getMatches() == null ? List.of() : result.getMatches();
+            try {
+                var userMessage = aiConversationService.appendUserMessage(
+                        userId, conversationId, q, sessionId, attachmentIds);
+                if (userMessage != null) {
+                    aiConversationId = userMessage.getConversationId();
+                    userMessagePersisted = true;
+                }
+            } catch (Exception e) {
+                log.warn("保存诊断用户消息失败 conversationId={}: {}", conversationId, e.getMessage());
+            }
+            List<DiagnosisResult.Match> resolvedMatches = answeredPendingQuestion == null
+                    ? result.getMatches() == null ? List.of() : result.getMatches()
+                    : List.of();
             String fallback = result.getAnswer() == null ? "" : result.getAnswer();
 
-            boolean emergency = DiagnosisRules.isEmergency(q);
             boolean hasHistory = !history.isEmpty();
             boolean followUpPhrase = DiagnosisRules.isFollowUp(q);
-            // "好吧/好的/谢谢"是收尾，不是闲聊：同对话里才成立，别再甩拒答模板。
-            boolean closing = !emergency && hasHistory && DiagnosisRules.isClosing(q);
-            // 用户往往不点"没解决"按钮，而是直接打字说"试过了还是不行"。
-            // 两种反馈都要认；取最近一轮（history 最后一个元素）而不是最旧一轮。
-            // 收尾语优先，避免上一轮反馈过"没解决"时又把"好的"当新反馈。
+            boolean closing = hasHistory && DiagnosisRules.isClosing(q) && !DiagnosisRules.isEmergency(q);
             boolean triedBefore = !closing && hasHistory
                     && (Boolean.FALSE.equals(latestTurn(history).getIsSolved())
-                        || DiagnosisRules.isTriedAndFailed(q));
-            // 同一对话里确实有上一轮时，"还有其他方法吗"是追问，不是闲聊，
-            // 也不能再说"没有上下文"。真没历史才走 NEEDS_CONTEXT_TIP。
-            boolean needsContext = !emergency && !closing && !triedBefore && !hasHistory
-                    && matches.isEmpty() && followUpPhrase;
-            boolean contextFollowUp = !emergency && !closing && !triedBefore
-                    && hasHistory && followUpPhrase;
-            boolean repairFollowUp = contextFollowUp && previousSuggestedRepair(history);
-            boolean offTopic = !emergency && !closing && !needsContext && !contextFollowUp
-                    && !triedBefore && !DiagnosisRules.isRepairRelated(q) && matches.isEmpty();
-            Double topSimilarity = matches.isEmpty() ? null : matches.get(0).getSimilarity();
-            // 只有真正走"检索 + 模型生成"的分支才示弱；安全拦截/收尾/试过无效/追问
-            // 这些都是固定文案，跟相似度无关，不能弹"把握不大"提示。
-            boolean lowConfidence = !emergency && !closing && !offTopic && !needsContext
-                    && !contextFollowUp && !triedBefore && !repairFollowUp
-                    && topSimilarity != null && topSimilarity < lowConfidenceThreshold;
+                    || DiagnosisRules.isTriedAndFailed(q));
+            boolean contextFollowUp = !closing && !triedBefore && hasHistory
+                    && (followUpPhrase || answeredPendingQuestion != null);
 
-            // 3) meta：先把检索状态和可溯源条目推给前端，撑住过渡态
+            // Anchor follow-up answers (especially answers to our pending question) to previous KB context.
+            Long previousKbId = previousMatchedKbId(previousAssistantState, history);
+            KnowledgeBase prevKb = previousKbId == null ? null
+                    : knowledgeBaseRepository.findById(previousKbId).orElse(null);
+            // 用户明确换了一个设备/故障（比如刚聊完热水器水温，又问宿舍跳闸），不要再往上一轮知识上靠。
+            // 直接检索已经很有把握命中另一条知识时，也按新话题处理，避免被上一轮带偏。
+            boolean explicitDifferentEquipment = isTopicSwitched(q, previousAssistantState, prevKb);
+            boolean directOnNewTopic = !resolvedMatches.isEmpty()
+                    && resolvedMatches.get(0) != null
+                    && resolvedMatches.get(0).getSimilarity() != null
+                    && resolvedMatches.get(0).getSimilarity() >= 0.72
+                    && previousKbId != null
+                    && !previousKbId.equals(resolvedMatches.get(0).getId())
+                    && (questionPlanner.detectEquipmentType(q) != null || q.length() > 18);
+            boolean topicSwitched = answeredPendingQuestion == null
+                    && (explicitDifferentEquipment || directOnNewTopic);
+            // 换话题后，别再把上一轮的旧知识混进本轮参考里。
+            if (topicSwitched && !resolvedMatches.isEmpty() && previousKbId != null) {
+                List<DiagnosisResult.Match> fresh = resolvedMatches.stream()
+                        .filter(m -> m != null && !previousKbId.equals(m.getId()))
+                        .toList();
+                if (fresh.size() != resolvedMatches.size()) {
+                    resolvedMatches = fresh;
+                    result.setMatches(resolvedMatches);
+                    result.setEvidence(buildEvidence(resolvedMatches));
+                }
+            }
+            boolean needAnchor = !topicSwitched && !closing && previousKbId != null
+                    && (answeredPendingQuestion != null || contextFollowUp || looksLikeContextContinuation(q));
+            if (needAnchor) {
+                String augmentedQuestion = buildFollowUpAugmentedQuestion(q, prevKb, previousAssistantState);
+                if (answeredPendingQuestion != null && !answeredPendingQuestion.isBlank()) {
+                    augmentedQuestion = augmentedQuestion + " " + answeredPendingQuestion;
+                }
+                List<DiagnosisResult.Match> augmented = knowledgeRetrievalService.search(augmentedQuestion, userId, conversationId, null);
+                DiagnosisResult.Match currentTop = resolvedMatches.isEmpty() ? null : resolvedMatches.get(0);
+                DiagnosisResult.Match augmentedTop = augmented.isEmpty() ? null : augmented.get(0);
+                boolean currentIsPrevKb = currentTop != null && previousKbId.equals(currentTop.getId());
+                boolean augmentedHasPrevKb = augmented.stream().anyMatch(m -> m != null && previousKbId.equals(m.getId()));
+                boolean currentConfident = currentTop != null && currentTop.getSimilarity() != null && currentTop.getSimilarity() >= 0.78;
+                boolean shouldUseAugmented = false;
+                if (answeredPendingQuestion != null) {
+                    // User answered our question: keep context stable unless current is already confidently same KB.
+                    shouldUseAugmented = !(currentIsPrevKb && currentConfident);
+                } else {
+                    shouldUseAugmented = !currentIsPrevKb && (augmentedHasPrevKb || currentTop == null || (currentTop.getSimilarity() != null && currentTop.getSimilarity() < 0.72));
+                }
+                if (shouldUseAugmented && !augmented.isEmpty()) {
+                    // Prefer the previous KB entry if present in augmented results for follow-up answers.
+                    DiagnosisResult.Match chosenTop = augmentedTop;
+                    if (answeredPendingQuestion != null && augmentedHasPrevKb) {
+                        for (DiagnosisResult.Match m : augmented) {
+                            if (m != null && previousKbId.equals(m.getId())) { chosenTop = m; break; }
+                        }
+                    }
+                    // If we still chose a different KB for an answered pending question but prev KB exists in augmented, keep prev.
+                    resolvedMatches = augmented;
+                    result.setMatches(resolvedMatches);
+                    if (chosenTop != null) {
+                        result.setCategoryId(chosenTop.getCategoryId());
+                        result.setConfidenceScore(chosenTop.getSimilarity());
+                        if (chosenTop.getAnswer() != null && !chosenTop.getAnswer().isBlank()) {
+                            result.setAnswer(chosenTop.getAnswer());
+                        }
+                        // If answered pending question, ensure top is the chosenTop by moving it to front when needed.
+                        if (answeredPendingQuestion != null && !resolvedMatches.isEmpty() && resolvedMatches.get(0) != null
+                                && chosenTop.getId() != null && !chosenTop.getId().equals(resolvedMatches.get(0).getId())) {
+                            List<DiagnosisResult.Match> reordered = new java.util.ArrayList<>();
+                            reordered.add(chosenTop);
+                            for (DiagnosisResult.Match m : resolvedMatches) {
+                                if (m == null || (chosenTop.getId() != null && chosenTop.getId().equals(m.getId()))) continue;
+                                reordered.add(m);
+                            }
+                            resolvedMatches = reordered;
+                            result.setMatches(resolvedMatches);
+                        }
+                        result.setEvidence(buildEvidence(resolvedMatches));
+                    }
+                } else if (resolvedMatches.isEmpty() && !augmented.isEmpty()) {
+                    resolvedMatches = augmented;
+                    result.setMatches(resolvedMatches);
+                    DiagnosisResult.Match top = resolvedMatches.get(0);
+                    result.setCategoryId(top.getCategoryId());
+                    result.setConfidenceScore(top.getSimilarity());
+                    result.setAnswer(top.getAnswer());
+                    result.setEvidence(buildEvidence(resolvedMatches));
+                }
+            }
+
+            final List<DiagnosisResult.Match> matches = resolvedMatches;
+
+            boolean needsContext = !closing && !triedBefore && !hasHistory
+                    && matches.isEmpty() && followUpPhrase;
+            boolean repairFollowUp = contextFollowUp
+                    && previousSuggestedRepair(history, previousAssistantState);
+            boolean offTopic = !imageNonRepair && !closing && !needsContext && !contextFollowUp && !triedBefore
+                    && !DiagnosisRules.isRepairRelated(q) && matches.isEmpty()
+                    && !DiagnosisRules.isEmergency(q);
+            Double topSimilarity = matches.isEmpty() ? null : matches.get(0).getSimilarity();
+            boolean lowConfidence = !closing && !offTopic && !needsContext
+                    && !contextFollowUp && !triedBefore && !repairFollowUp
+                    && !DiagnosisRules.isEmergency(q)
+                    && (topSimilarity == null
+                    ? "LOW".equalsIgnoreCase(result.getConfidenceLevel())
+                    : topSimilarity < lowConfidenceThreshold);
+
+            DiagnosisContext ctx = new DiagnosisContext();
+            ctx.setTurnCount(history.size() + 1);
+            ctx.setEmergency(DiagnosisRules.isEmergency(q));
+            ctx.setClosing(closing);
+            ctx.setTriedBefore(triedBefore);
+            ctx.setNeedsContext(needsContext);
+            ctx.setOffTopic(offTopic);
+            ctx.setLowConfidence(lowConfidence);
+            ctx.setTopSimilarity(topSimilarity);
+            ctx.setRepairRecommended(repairFollowUp);
+            Long previousKbIdForSlots = previousMatchedKbId(previousAssistantState, history);
+            Long currentKbIdForSlots = matches.isEmpty() ? null : matches.get(0).getId();
+            boolean sameTopicForSlots = previousKbIdForSlots != null
+                    && (currentKbIdForSlots == null || previousKbIdForSlots.equals(currentKbIdForSlots));
+            if (!topicSwitched
+                    && (contextFollowUp || answeredPendingQuestion != null || sameTopicForSlots)) {
+                restoreCollectedSlots(ctx, previousAssistantState);
+                ctx.setClarificationCount(clarificationCount(previousAssistantState));
+                if (ctx.getEquipmentType() == null) {
+                    ctx.setEquipmentType(stateText(previousAssistantState, "equipmentType"));
+                }
+                if (ctx.getFaultType() == null) {
+                    ctx.setFaultType(stateText(previousAssistantState, "faultType"));
+                }
+            }
+            // 已经问过的槽位始终恢复：同一对话里同一问题不再原样重复，哪怕本轮换了说法或没正面回答。
+            // 但换了新话题就清空，否则新设备会被上一轮的追问顺序带偏。
+            if (!topicSwitched) {
+                restoreAskedSlots(ctx, previousAssistantState);
+            }
+            if (!matches.isEmpty()) {
+                ctx.setSelectedKnowledgeId(matches.get(0).getId());
+            }
+            questionPlanner.updateContext(ctx, q, topicSwitched ? List.of() : history);
+            questionPlanner.applyPendingAnswer(ctx, q, answeredPendingQuestion);
+            KnowledgeBase topKnowledge = fillFromKnowledge(ctx, matches);
+            List<KnowledgeStep> studentSteps = studentSteps(topKnowledge);
+
+            DiagnosisSafetyGuard.SafetyDecision safety = safetyGuard.check(q, matches, ctx);
+            if (safety.blocked()) {
+                ctx.setEmergency(true);
+                ctx.setRepairRecommended(true);
+            }
+            DiagnosisMode mode = modeResolver.resolve(q, matches, history, ctx);
+            if (repairFollowUp || safety.blocked()) {
+                mode = DiagnosisMode.REPAIR_REDIRECT;
+            }
+            ctx.setMode(mode);
+
+            String pendingQuestion = null;
+            boolean fixedBranch = safety.blocked() || closing || triedBefore || needsContext
+                    || offTopic || repairFollowUp || matches.isEmpty();
+            if (!fixedBranch && mode != DiagnosisMode.REPAIR_REDIRECT) {
+                pendingQuestion = questionPlanner.planNextQuestion(ctx, matches);
+            }
+
+            boolean hideMatches = safety.blocked() || closing || offTopic || needsContext
+                    || triedBefore || repairFollowUp || ctx.isEmergency();
+            String nextAction = decideNextAction(mode, closing, needsContext, pendingQuestion != null);
+
             Map<String, Object> meta = new HashMap<>();
             meta.put("sessionId", result.getSessionId());
+            meta.put("aiConversationId", aiConversationId);
             meta.put("searchMode", result.getSearchMode());
-            meta.put("emergency", emergency);
+            meta.put("emergency", ctx.isEmergency() || safety.blocked());
             meta.put("closed", closing);
             meta.put("offTopic", offTopic);
             meta.put("needsContext", needsContext);
             meta.put("triedBefore", triedBefore);
             meta.put("contextFollowUp", contextFollowUp);
             meta.put("lowConfidence", lowConfidence);
-            meta.put("matches", (closing || offTopic || emergency || needsContext || triedBefore || repairFollowUp)
-                    ? List.of() : matches.stream().map(this::briefMatch).toList());
+            meta.put("diagnosisMode", mode.name());
+            meta.put("confidenceLevel", confidenceLevel(result, topSimilarity, matches.isEmpty(), closing));
+            meta.put("confidenceScore", topSimilarity);
+            meta.put("nextAction", nextAction);
+            meta.put("pendingQuestion", pendingQuestion);
+            meta.put("matches", hideMatches ? List.of() : matches.stream().map(this::briefMatch).toList());
             sink.emit("meta", meta);
 
-            // 4) 分层决定回答方式
             StringBuilder fullAnswer = new StringBuilder();
             boolean degraded = false;
 
-            if (emergency) {
-                // 安全红线：涉及水电火气，直接拦下，绝不让模型给步骤
+            if (safety.blocked()) {
+                appendDelta(sink, fullAnswer, safety.message() == null ? EMERGENCY_TIP : safety.message());
+            } else if (ctx.isEmergency()) {
                 appendDelta(sink, fullAnswer, EMERGENCY_TIP);
             } else if (closing) {
-                // 收尾语：同对话直接确认，不检索、不调模型、不再引导报修
                 appendDelta(sink, fullAnswer, CLOSING_TIP);
             } else if (triedBefore) {
-                // 上一轮方法已试过无效：承认事实、停止重复、直接指向报修，不调模型
                 appendDelta(sink, fullAnswer, triedBeforeTip(latestTurn(history)));
             } else if (needsContext) {
                 appendDelta(sink, fullAnswer, NEEDS_CONTEXT_TIP);
             } else if (offTopic) {
                 appendDelta(sink, fullAnswer, OFF_TOPIC_TIP);
             } else if (repairFollowUp) {
-                // 上一轮已经指向报修：不再编新步骤，也不当闲聊拒答
                 appendDelta(sink, fullAnswer, FOLLOW_UP_AFTER_REPAIR_TIP);
             } else if (matches.isEmpty()) {
-                // 无命中兜底，不调 LLM，零幻觉也不花钱
-                appendDelta(sink, fullAnswer, fallback);
+                appendDelta(sink, fullAnswer, fallback.isBlank()
+                        ? "我这边暂时没找到特别匹配的情况。你方便的话再说具体点（哪个设备、什么现象、从什么时候开始），我再帮你看；要是已经影响正常用了，也可以直接报修。"
+                        : fallback);
+            } else if (mode == DiagnosisMode.REPAIR_REDIRECT) {
+                String redirectTip = studentSteps.isEmpty()
+                        ? missingStepsRedirectTip(topKnowledge)
+                        : repairRedirectTip(topKnowledge);
+                appendDelta(sink, fullAnswer, redirectTip);
             } else {
                 try {
-                    if (lowConfidence) {
-                        appendDelta(sink, fullAnswer, LOW_CONFIDENCE_TIP);
+                    if (lowConfidence && pendingQuestion == null) {
+                        appendDelta(sink, fullAnswer, LOW_CONFIDENCE_TIP + "\n\n");
                     }
                     StringBuilder generated = new StringBuilder();
+                    boolean askOne = pendingQuestion != null;
                     chatStreamService.streamChat(
-                            SYSTEM_PROMPT,
-                            buildUserPrompt(q, matches, history, triedBefore),
+                            systemPrompt(mode, askOne, answeredPendingQuestion != null),
+                            buildUserPrompt(diagnosisQuestion, matches, history, triedBefore, answeredPendingQuestion, pendingQuestion, ctx,
+                                    topKnowledge, studentSteps),
                             token -> {
-                                // 每收到一块增量 token 先查中断标记：中止则抛异常终止上游 SSE 读取
                                 if (abortHandle.isAborted()) {
                                     throw new AbortException();
                                 }
                                 generated.append(token);
-                                sink.emit("delta", Map.of("text", token));
                             },
                             abortHandle::isAborted);
-                    if (generated.toString().isBlank()) {
+                    String sanitizedGenerated = softenChatText(sanitizeAssistantText(generated.toString()));
+                    if (sanitizedGenerated.isBlank()) {
                         throw new IllegalStateException("模型返回空回答");
                     }
-                    fullAnswer.append(generated);
+                    if (abortHandle.isAborted()) {
+                        throw new AbortException();
+                    }
+                    appendDelta(sink, fullAnswer, sanitizedGenerated);
                 } catch (AbortException e) {
-                    throw e; // 冒泡到外层，统一发 aborted、不回填、不计未命中
+                    throw e;
                 } catch (Exception e) {
-                    // 已经吐出的 token 收不回，补一句说明后接知识库原文
                     log.warn("智谱流式生成失败，降级为知识库原文: {}", e.getMessage());
                     degraded = true;
-                    appendDelta(sink, fullAnswer,
-                            "\n\n（实时生成暂不可用，以下为知识库原文）\n" + fallback);
+                    appendDelta(sink, fullAnswer, safeFallback(topKnowledge, studentSteps, pendingQuestion));
                 }
             }
 
-            // 5) 回填最终答案，保证数据里存的是学生真正看到的内容
+            String finalAnswer = softenChatText(sanitizeAssistantText(fullAnswer.toString()));
             try {
                 diagnosisSessionRepository.findById(result.getSessionId()).ifPresent(session -> {
-                    session.setAnswer(fullAnswer.toString());
+                    session.setAnswer(finalAnswer);
+                    if (!matches.isEmpty()) {
+                        DiagnosisResult.Match top = matches.get(0);
+                        session.setMatchedKbId(top.getId());
+                        session.setCategoryId(top.getCategoryId());
+                        if (top.getSimilarity() != null) {
+                            session.setSimilarity(java.math.BigDecimal.valueOf(top.getSimilarity())
+                                    .setScale(3, java.math.RoundingMode.HALF_UP));
+                        }
+                    }
                     diagnosisSessionRepository.save(session);
                 });
             } catch (Exception e) {
                 log.warn("回填诊断会话答案失败: {}", e.getMessage());
             }
 
-            // 6) done：除了反馈和追问，还要把报修接力需要的字段一次性交出去
+            String confidence = confidenceLevel(result, topSimilarity, matches.isEmpty(), closing);
+            List<String> suggestions = questionPlanner.suggestedAnswers(pendingQuestion, ctx, matches);
+            Map<String, Object> structuredData = new HashMap<>();
+            structuredData.put("diagnosisMode", mode.name());
+            structuredData.put("confidenceLevel", confidence);
+            structuredData.put("confidenceScore", topSimilarity);
+            structuredData.put("nextAction", nextAction);
+            structuredData.put("pendingQuestion", pendingQuestion);
+            structuredData.put("suggestions", suggestions);
+            structuredData.put("collectedSlots", ctx.getCollectedSlots());
+            structuredData.put("askedSlots", ctx.getAskedSlots());
+            structuredData.put("clarificationCount", ctx.getClarificationCount());
+            structuredData.put("equipmentType", ctx.getEquipmentType());
+            structuredData.put("faultType", ctx.getFaultType());
+            structuredData.put("emergencyLevel",
+                    ctx.isEmergency() || safety.blocked() ? "HIGH" : result.getEmergencyLevel());
+            structuredData.put("matchedKbId",
+                    hideMatches || matches.isEmpty() ? null : matches.get(0).getId());
+            structuredData.put("categoryId", result.getCategoryId());
+            structuredData.put("attemptedSteps", attemptedSteps(history, triedBefore || repairFollowUp));
+            structuredData.put("emergency", ctx.isEmergency() || safety.blocked());
+            structuredData.put("closed", closing);
+
+            Long aiMessageId = null;
+            try {
+                String structuredJson = objectMapper.writeValueAsString(structuredData);
+                String citationsJson = objectMapper.writeValueAsString(evidencePayload(result, matches));
+                if (userMessagePersisted) {
+                    var assistantMessage = aiConversationService.appendAssistantMessage(
+                            userId, conversationId, finalAnswer, structuredJson, citationsJson,
+                            sessionId, "COMPLETED", null);
+                    if (assistantMessage != null) {
+                        aiConversationId = assistantMessage.getConversationId();
+                        aiMessageId = assistantMessage.getId();
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("保存诊断助手消息失败 conversationId={}: {}", conversationId, e.getMessage());
+            }
+
             Map<String, Object> done = new HashMap<>();
             done.put("sessionId", result.getSessionId());
             done.put("diagnosisSessionId", result.getSessionId());
             done.put("conversationId", conversationId);
-            done.put("answer", fullAnswer.toString());
+            done.put("aiConversationId", aiConversationId);
+            done.put("aiMessageId", aiMessageId);
+            done.put("answer", finalAnswer);
             done.put("degraded", degraded);
             done.put("closed", closing);
-            done.put("suggestions", buildSuggestions(matches,
-                    closing || emergency || offTopic || needsContext || triedBefore || contextFollowUp));
+            done.put("diagnosisMode", mode.name());
+            done.put("confidenceLevel", confidence);
+            done.put("confidenceScore", topSimilarity);
+            done.put("nextAction", nextAction);
+            done.put("pendingQuestion", pendingQuestion);
+            done.put("collectedSlots", ctx.getCollectedSlots() == null ? Map.of() : ctx.getCollectedSlots());
+            done.put("askedSlots", ctx.getAskedSlots());
+            done.put("evidence", evidencePayload(result, matches));
+            done.put("suggestions", suggestions);
             done.put("categoryId", result.getCategoryId());
-            done.put("emergencyLevel", result.getEmergencyLevel());
-            done.put("matchedKbId", closing || matches.isEmpty() ? null : matches.get(0).getId());
+            done.put("emergencyLevel", ctx.isEmergency() || safety.blocked() ? "HIGH" : result.getEmergencyLevel());
+            done.put("matchedKbId", hideMatches || matches.isEmpty() ? null : matches.get(0).getId());
             done.put("attemptedSteps", attemptedSteps(history, triedBefore || repairFollowUp));
             sink.emit("done", done);
             sink.complete();
         } catch (AbortException e) {
-            // 用户主动中止：只打标记并清空答案，不回填半截内容、不发 done。
-            // 统计里单独成一类，不混进"知识库未命中"或"报错"。
             if (sessionId != null) {
                 try {
                     diagnosisSessionRepository.findById(sessionId).ifPresent(session -> {
@@ -302,86 +589,445 @@ public class DiagnosisEngine {
         }
     }
 
-    /** 最近 3 轮（一次提问 = 一轮），按时间从旧到新返回，直接可注入 prompt */
-    private List<DiagnosisSession> loadHistory(Long userId, String conversationId) {
-        if (userId == null || conversationId == null || conversationId.isBlank()) {
-            return List.of();
+    private String systemPrompt(DiagnosisMode mode, boolean askOne, boolean answeredFollowUp) {
+        if (askOne) {
+            return BASE_RULES + """
+                    当前是引导诊断（还需要再确认一个点）。
+                    先用一句很自然的话接住用户（比如“明白了/我大概懂你的意思了”），简单带一句你目前掌握的情况，
+                    然后把系统指定的 pendingQuestion 用口语化方式问出来（意思不变，但不要像复制题目）。
+                    不要给步骤清单，不要给多个问题，不要给“可选项”文字（选项系统会显示）。
+                    """;
         }
-        try {
-            List<DiagnosisSession> rows =
-                    diagnosisSessionRepository.findTop3ByConversationIdAndUserIdOrderByGmtCreateDesc(
-                            conversationId, userId);
-            List<DiagnosisSession> ordered = new ArrayList<>(rows);
-            Collections.reverse(ordered);
-            return ordered;
-        } catch (Exception e) {
-            log.warn("读取多轮上下文失败，按无上下文继续: {}", e.getMessage());
-            return List.of();
+        return switch (mode) {
+            case KNOWLEDGE_QA -> BASE_RULES + """
+                    当前是知识咨询。直接用聊天的口吻回答，2-3 句话就够。
+                    先给判断，再说一句最有用的提醒；不要列1234，不要报置信度。
+                    """;
+            case OPERATION_GUIDANCE -> BASE_RULES + """
+                    当前是操作指导。
+                    """ + (answeredFollowUp ? """
+                    用户刚刚回答了你上一轮的追问。你要先根据这个回答给出明确一点的判断（可以说“大概率是…”但别太绝对），
+                    再给 1-2 个用户现在就能做的安全小检查（只限知识库给的学生可做步骤，转成口语），
+                    最后告诉他“如果这样做之后什么情况就说明什么/还不行就报修”。
+                    """ : """
+                    结合用户已经确认的信息，给 1-2 个现在就能做的安全小检查（只限知识库给的学生可做步骤，转成口语）。
+                    """) + """
+                    不要重复用户已经试过/已经确认过的内容。不要输出“成功判据”四个字，改成自然说法。不要分点列步骤。
+                    """;
+            case REPAIR_REDIRECT -> BASE_RULES + """
+                    当前应该停手报修。两三句话就行：说明为什么不建议自己继续弄，然后让他报修，语气关心点。
+                    """;
+            case GUIDED_DIAGNOSIS -> BASE_RULES + """
+                    当前是引导诊断。
+                    """ + (answeredFollowUp ? """
+                    用户刚刚回答了你上一轮追问。先根据他的回答把情况收窄一点，给出自然的判断和下一步建议。
+                    如果信息已经够了，就不要再问了，直接给结论+下一步。
+                    """ : """
+                    先用自然的话总结你已经知道的，再给一个最稳妥的下一步。
+                    """) + """
+                    如果没有 pendingQuestion，就不要追问。没有可做的安全自检步骤时，别硬编，建议报修。
+                    """;
+        };
+    }
+
+    private String decideNextAction(DiagnosisMode mode, boolean closing, boolean needsContext, boolean pending) {
+        if (closing) {
+            return "CLOSE";
         }
+        if (mode == DiagnosisMode.REPAIR_REDIRECT) {
+            return "REDIRECT_REPAIR";
+        }
+        if (needsContext || pending) {
+            return "ASK_QUESTION";
+        }
+        if (mode == DiagnosisMode.OPERATION_GUIDANCE || mode == DiagnosisMode.GUIDED_DIAGNOSIS) {
+            return "GUIDE_OPERATION";
+        }
+        return "ANSWER";
     }
 
-    /** history 按时间从旧到新排列，最后一个才是用户刚刚问的那一轮 */
-    private DiagnosisSession latestTurn(List<DiagnosisSession> history) {
-        return history.get(history.size() - 1);
+    private String confidenceLevel(DiagnosisResult result, Double topSimilarity, boolean noMatch, boolean closing) {
+        if (result.getConfidenceLevel() != null && !result.getConfidenceLevel().isBlank() && !noMatch) {
+            return result.getConfidenceLevel();
+        }
+        if (closing) {
+            return "MEDIUM";
+        }
+        if (noMatch || topSimilarity == null) {
+            return noMatch ? "NONE" : "LOW";
+        }
+        if (topSimilarity >= 0.82) {
+            return "HIGH";
+        }
+        if (topSimilarity >= lowConfidenceThreshold) {
+            return "MEDIUM";
+        }
+        return "LOW";
     }
 
-    /** 上一轮是否已经明确指向报修（用于"还有其他方法吗"这类追问） */
-    private boolean previousSuggestedRepair(List<DiagnosisSession> history) {
-        String answer = latestTurn(history).getAnswer();
-        return answer != null
-                && (answer.contains("报修工单") || answer.contains("建议直接报修")
-                    || answer.contains("提交报修"));
-    }
-
-    /** 拼给模型.user 消息：问题 + 最近 3 轮 + 已试无效标记 + 唯一依据的 Top-3 条目 */
-    private String buildUserPrompt(String question, List<DiagnosisResult.Match> matches,
-                                   List<DiagnosisSession> history, boolean triedBefore) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("【学生问题】\n").append(question).append("\n\n");
-        if (!history.isEmpty()) {
-            sb.append("【最近对话（从旧到新）】\n");
-            for (DiagnosisSession turn : history) {
-                sb.append("用户：").append(turn.getQuestion()).append("\n");
-                sb.append("助手：").append(abbrev(turn.getAnswer(), 400)).append("\n");
+    private KnowledgeBase fillFromKnowledge(DiagnosisContext ctx, List<DiagnosisResult.Match> matches) {
+        if (matches == null || matches.isEmpty() || matches.get(0).getId() == null) {
+            return null;
+        }
+        return knowledgeBaseRepository.findByIdAndIsDeletedFalse(matches.get(0).getId()).map(kb -> {
+            ctx.setSafetyLevel(kb.getSafetyLevel());
+            ctx.setSelfCheckAllowed(kb.getSelfCheckAllowed());
+            ctx.setReportCondition(kb.getReportCondition());
+            if (Boolean.FALSE.equals(kb.getSelfCheckAllowed())) {
+                ctx.setRepairRecommended(true);
+                if (ctx.getSafetyLevel() == null || ctx.getSafetyLevel().isBlank()) {
+                    ctx.setSafetyLevel("HIGH");
+                }
             }
-            sb.append("\n");
+            if (ctx.getEquipmentType() == null) {
+                ctx.setEquipmentType(kb.getEquipmentType());
+            }
+            if (ctx.getFaultType() == null) {
+                ctx.setFaultType(kb.getFaultType());
+            }
+            ctx.setSelectedKnowledgeId(kb.getId());
+            return kb;
+        }).orElse(null);
+    }
+
+    private List<KnowledgeStep> studentSteps(KnowledgeBase kb) {
+        if (kb == null || kb.getId() == null) {
+            return List.of();
         }
-        sb.append("【反馈】上一轮方法已试过且无效：").append(triedBefore ? "是" : "否").append("\n\n");
-        sb.append("【知识条目（唯一依据，不得超出其内容）】\n");
-        for (int i = 0; i < matches.size(); i++) {
-            DiagnosisResult.Match m = matches.get(i);
-            sb.append(i + 1).append(". 标题：").append(m.getTitle()).append("\n");
-            sb.append("   标准问题：").append(m.getQuestion()).append("\n");
-            sb.append("   解决方案：").append(m.getAnswer()).append("\n");
+        return knowledgeStepRepository.findByKnowledgeIdOrderByStepOrderAsc(kb.getId()).stream()
+                .filter(step -> Boolean.FALSE.equals(step.getRequiresProfessional()))
+                .filter(step -> !"HIGH".equalsIgnoreCase(step.getRiskLevel()))
+                .toList();
+    }
+
+    private String repairRedirectTip(KnowledgeBase kb) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("这个情况我不建议你自己再继续处理了，安全起见还是交给维修师傅来。");
+        if (kb != null && kb.getReportCondition() != null && !kb.getReportCondition().isBlank()) {
+            sb.append("尤其是").append(kb.getReportCondition().trim()).append("的时候，更别自己硬弄。");
+        }
+        sb.append("你可以直接提交报修，把现象说明一下就行。");
+        return sb.toString();
+    }
+
+    private String missingStepsRedirectTip(KnowledgeBase kb) {
+        StringBuilder sb = new StringBuilder();
+        if (kb != null && kb.getTitle() != null && !kb.getTitle().isBlank()) {
+            sb.append("我这边能对上的情况大概是“").append(kb.getTitle().trim()).append("”。");
+        }
+        sb.append("不过这条没有适合同学自己操作的安全步骤，我就不乱教你了。");
+        if (kb != null && kb.getReportCondition() != null && !kb.getReportCondition().isBlank()) {
+            sb.append("如果").append(kb.getReportCondition().trim()).append("，就直接报修。");
+        } else {
+            sb.append("要是还在影响使用，直接报修就好。");
         }
         return sb.toString();
     }
 
-    /** 上一轮没解决时的专用回复：承认试过、停止重复、指向报修 */
+    private void restoreCollectedSlots(DiagnosisContext ctx, Map<String, Object> previousState) {
+        Object savedSlots = previousState.get("collectedSlots");
+        if (!(savedSlots instanceof Map<?, ?> slots)) {
+            return;
+        }
+        slots.forEach((key, value) -> {
+            if (key instanceof String slot && value instanceof String answer) {
+                ctx.getCollectedSlots().put(slot, answer);
+            }
+        });
+    }
+
+    private void restoreAskedSlots(DiagnosisContext ctx, Map<String, Object> previousState) {
+        Object saved = previousState.get("askedSlots");
+        if (saved instanceof List<?> values) {
+            for (Object value : values) {
+                if (value instanceof String slot && !slot.isBlank()) {
+                    ctx.getAskedSlots().add(slot);
+                }
+            }
+        }
+        // 兼容旧会话状态：没有 askedSlots 字段时，至少把“上一轮刚问过的问题”记为已问。
+        String previousPending = stateText(previousState, "pendingQuestion");
+        if (previousPending != null && !previousPending.isBlank()) {
+            String slot = questionPlanner.slotForQuestionText(previousPending);
+            if (slot != null) {
+                ctx.getAskedSlots().add(slot);
+            }
+        }
+    }
+
+    private int clarificationCount(Map<String, Object> previousState) {
+        Object count = previousState.get("clarificationCount");
+        if (count instanceof Number number) {
+            return Math.max(0, number.intValue());
+        }
+        return "ASK_QUESTION".equals(stateText(previousState, "nextAction")) ? 1 : 0;
+    }
+
+    private String stateText(Map<String, Object> state, String key) {
+        Object value = state.get(key);
+        if (value instanceof String text && !text.isBlank()) {
+            return text;
+        }
+        return null;
+    }
+
+    private boolean looksLikeContextContinuation(String question) {
+        String q = question == null ? "" : question.trim();
+        if (q.isEmpty()) return false;
+        if (q.length() <= 18) return true;
+        return containsAny(q, List.of(
+                "还是", "就是", "但是", "不过", "然后", "另外", "还有", "也", "又", "了",
+                "不行", "不好", "没用", "不可以", "不能", "可以吗", "怎么办", "怎么弄", "咋办",
+                "它", "这个", "那个", "同样", "一样", "刚才", "之前", "上面", "还是不"
+        ));
+    }
+
+    /**
+     * 判断这一句是不是明确换了话题（换了设备）。
+     * 只看本届问题里明确点名的设备，和上一轮的设备对比；用户只是在回答我们的追问时不算换话题。
+     */
+    private boolean isTopicSwitched(String question, Map<String, Object> previousAssistantState,
+                                    KnowledgeBase previousKb) {
+        if (!DiagnosisRules.isRepairRelated(question)) {
+            return false;
+        }
+        String current = questionPlanner.detectEquipmentType(question);
+        if (current == null) {
+            return false;
+        }
+        String previous = stateText(previousAssistantState, "equipmentType");
+        if (previous == null && previousKb != null) {
+            previous = questionPlanner.detectEquipmentType(
+                    (previousKb.getTitle() == null ? "" : previousKb.getTitle()) + " "
+                            + (previousKb.getQuestion() == null ? "" : previousKb.getQuestion()));
+        }
+        return previous != null && !previous.isBlank() && !current.equals(previous);
+    }
+
+    private boolean containsAny(String text, List<String> words) {
+        if (text == null || text.isBlank()) return false;
+        for (String w : words) {
+            if (w != null && !w.isBlank() && text.contains(w)) return true;
+        }
+        return false;
+    }
+
+    private List<DiagnosisResult.Match> augmentedContextSearch(String question,
+                                                               List<DiagnosisSession> history,
+                                                               Long userId,
+                                                               String conversationId,
+                                                               Long diagnosisSessionId) {
+        if (history.isEmpty() || latestTurn(history).getMatchedKbId() == null) {
+            return List.of();
+        }
+        DiagnosisSession previous = latestTurn(history);
+        KnowledgeBase kb = knowledgeBaseRepository.findByIdAndIsDeletedFalse(previous.getMatchedKbId())
+                .orElse(null);
+        if (kb == null) return List.of();
+        StringBuilder augmented = new StringBuilder();
+        if (kb.getEquipmentType() != null && !kb.getEquipmentType().isBlank()) {
+            augmented.append(kb.getEquipmentType()).append(" ");
+        }
+        if (kb.getFaultType() != null && !kb.getFaultType().isBlank()) {
+            augmented.append(kb.getFaultType()).append(" ");
+        }
+        if (kb.getQuestion() != null && !kb.getQuestion().isBlank()) {
+            augmented.append(kb.getQuestion()).append(" ");
+        }
+        augmented.append(question == null ? "" : question.trim());
+        try {
+            List<DiagnosisResult.Match> matches = knowledgeRetrievalService.search(
+                    augmented.toString(), userId, conversationId, diagnosisSessionId);
+            return matches == null ? List.of() : matches;
+        } catch (Exception e) {
+            log.warn("context-augmented retrieval failed: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    private List<DiagnosisResult.Match> inheritPreviousKnowledge(
+            DiagnosisResult result, List<DiagnosisSession> history) {
+        if (history.isEmpty() || latestTurn(history).getMatchedKbId() == null) {
+            return List.of();
+        }
+        DiagnosisSession previous = latestTurn(history);
+        KnowledgeBase kb = knowledgeBaseRepository.findByIdAndIsDeletedFalse(previous.getMatchedKbId())
+                .filter(row -> "APPROVED".equals(row.getReviewStatus()))
+                .orElse(null);
+        if (kb == null) {
+            return List.of();
+        }
+        Double similarity = previous.getSimilarity() == null
+                ? null : previous.getSimilarity().doubleValue();
+        DiagnosisResult.Match match = new DiagnosisResult.Match();
+        match.setId(kb.getId());
+        match.setTitle(kb.getTitle());
+        match.setQuestion(kb.getQuestion());
+        match.setCategoryId(kb.getCategoryId());
+        match.setHelpful(kb.getHelpful() == null ? null : kb.getHelpful().longValue());
+        match.setSimilarity(similarity);
+        result.setMatches(List.of(match));
+        result.setCategoryId(kb.getCategoryId());
+        result.setConfidenceScore(similarity);
+        result.setConfidenceLevel(null);
+        DiagnosisResult.Evidence evidence = new DiagnosisResult.Evidence();
+        evidence.setKnowledgeId(kb.getId());
+        evidence.setTitle(kb.getTitle());
+        evidence.setSourceType("KNOWLEDGE_BASE");
+        evidence.setSimilarity(similarity);
+        evidence.setSnippet(kb.getQuestion() == null ? kb.getTitle() : kb.getQuestion());
+        result.setEvidence(List.of(evidence));
+        return List.of(match);
+    }
+
+    private String buildUserPrompt(String question, List<DiagnosisResult.Match> matches,
+                                   List<DiagnosisSession> history, boolean triedBefore,
+                                   String answeredPendingQuestion, String pendingQuestion, DiagnosisContext ctx,
+                                   KnowledgeBase topKnowledge, List<KnowledgeStep> studentSteps) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("学生本轮说：").append(question).append("\n\n");
+        if (answeredPendingQuestion != null && !answeredPendingQuestion.isBlank()) {
+            sb.append("【重要】上一轮你问过的待确认问题：").append(answeredPendingQuestion).append("\n");
+            sb.append("学生这次的回答就是针对这个问题的：").append(question).append("\n");
+            sb.append("请基于这个回答继续判断，不要再重复问同一个问题。\n\n");
+        }
+        if (ctx.getEquipmentType() != null) {
+            sb.append("已识别设备：").append(ctx.getEquipmentType()).append("\n");
+        }
+        if (ctx.getFaultType() != null) {
+            sb.append("已识别故障：").append(ctx.getFaultType()).append("\n");
+        }
+        if (ctx.getCollectedSlots() != null && !ctx.getCollectedSlots().isEmpty()) {
+            sb.append("已确认信息：").append(ctx.getCollectedSlots()).append("\n");
+        }
+        if (topKnowledge != null) {
+            sb.append("知识库匹配：").append(nullToEmpty(topKnowledge.getTitle())).append("\n");
+            sb.append("安全等级：").append(nullToEmpty(topKnowledge.getSafetyLevel())).append("\n");
+            sb.append("是否允许学生自检：").append(topKnowledge.getSelfCheckAllowed() == null
+                    ? "未标注" : topKnowledge.getSelfCheckAllowed() ? "允许" : "不允许").append("\n");
+            if (topKnowledge.getReportCondition() != null && !topKnowledge.getReportCondition().isBlank()) {
+                sb.append("需要报修的情况：").append(topKnowledge.getReportCondition().trim()).append("\n");
+            }
+            sb.append("学生可做的自检步骤（只能用这些，转成口语）：\n");
+            if (studentSteps.isEmpty()) {
+                if (pendingQuestion != null) {
+                    sb.append("无。先只问 pendingQuestion，不要给操作步骤，不要提前报修。\n");
+                } else {
+                    sb.append("无。不要编步骤；如果需要专业处理就建议报修。\n");
+                }
+            } else {
+                for (KnowledgeStep step : studentSteps) {
+                    sb.append(step.getStepOrder()).append(". ").append(nullToEmpty(step.getInstruction()));
+                    if (step.getSuccessCriteria() != null && !step.getSuccessCriteria().isBlank()) {
+                        sb.append("（判断标准：").append(step.getSuccessCriteria().trim()).append("）");
+                    }
+                    sb.append("\n");
+                }
+            }
+        }
+        if (!history.isEmpty()) {
+            sb.append("\n之前的对话（供你理解上下文，不要复述）：\n");
+            int start = Math.max(0, history.size() - 4);
+            for (int i = start; i < history.size(); i++) {
+                DiagnosisSession turn = history.get(i);
+                sb.append("学生：").append(turn.getQuestion()).append("\n");
+                sb.append("助手：").append(abbrev(turn.getAnswer(), 220)).append("\n");
+            }
+            sb.append("\n");
+        }
+        sb.append("学生是否表示上次建议试过没用：").append(triedBefore ? "是" : "否").append("\n");
+        if (pendingQuestion != null) {
+            sb.append("本轮只能追问这一个问题（用自然口吻问，意思保持一致）：").append(pendingQuestion).append("\n");
+        }
+        sb.append("\n知识库依据（只能基于这些，不要编，也不要整段照抄；用你自己的话概括）：\n");
+        for (int i = 0; i < Math.min(matches.size(), 3); i++) {
+            DiagnosisResult.Match m = matches.get(i);
+            sb.append("[").append(i + 1).append("] ").append(nullToEmpty(m.getTitle())).append("\n");
+            sb.append("问题：").append(nullToEmpty(m.getQuestion())).append("\n");
+            if (topKnowledge != null && topKnowledge.getId() != null
+                    && topKnowledge.getId().equals(m.getId())) {
+                if (topKnowledge.getSymptom() != null && !topKnowledge.getSymptom().isBlank()) {
+                    sb.append("现象：").append(topKnowledge.getSymptom().trim()).append("\n");
+                }
+                if (topKnowledge.getPossibleCauses() != null && !topKnowledge.getPossibleCauses().isBlank()) {
+                    sb.append("可能原因：").append(topKnowledge.getPossibleCauses().trim()).append("\n");
+                }
+            }
+        }
+        sb.append("\n请直接给用户回复（口语化、自然、简短，像微信聊天）。不要输出“成功判据/知识库依据/置信度/模式”等内部词，不要用表格、标题或编号列表。");
+        return sb.toString();
+    }
+
+    private String safeFallback(KnowledgeBase kb, List<KnowledgeStep> studentSteps,
+                                String pendingQuestion) {
+        if (kb == null) {
+            if (pendingQuestion != null) {
+                return "我先不瞎猜，怕给你带偏。你先回我一句：" + pendingQuestion;
+            }
+            return "我这边暂时没找到特别匹配的处理办法。你可以再补充下设备和具体现象；要是已经影响使用了，直接报修会更快。";
+        }
+        if (studentSteps.isEmpty()) {
+            if (pendingQuestion != null) {
+                return "我先确认一下这个情况：" + pendingQuestion + " 你回我一下，我再帮你判断。";
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.append("这个情况我不太建议你自己继续处理。");
+            if (kb.getReportCondition() != null && !kb.getReportCondition().isBlank()) {
+                sb.append("像").append(kb.getReportCondition().trim()).append("这种情况，就别自己弄了。");
+            }
+            sb.append("直接提交报修，让师傅上门看会更稳妥。");
+            return sb.toString();
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("我先按你说的情况帮你捋一下：");
+        if (kb.getTitle() != null && !kb.getTitle().isBlank()) {
+            sb.append("这个比较像“").append(kb.getTitle().trim()).append("”的情况。");
+        } else {
+            sb.append("可以先做几个简单检查。");
+        }
+
+        int shown = 0;
+        for (KnowledgeStep step : studentSteps) {
+            if (step == null || step.getInstruction() == null || step.getInstruction().isBlank()) continue;
+            shown++;
+            if (shown == 1) sb.append("\n你可以先").append(step.getInstruction().trim());
+            else if (shown == 2) sb.append("；另外再").append(step.getInstruction().trim());
+            else break;
+            if (step.getSuccessCriteria() != null && !step.getSuccessCriteria().isBlank()) {
+                sb.append("（").append(step.getSuccessCriteria().trim()).append("）");
+            }
+        }
+        if (shown == 0) {
+            sb.append("\n不过这条记录里没有适合你自己动手的步骤，稳妥点还是报修。");
+            return sb.toString();
+        }
+        sb.append("。");
+        if (pendingQuestion != null && !pendingQuestion.isBlank()) {
+            sb.append("\n对了，我还想确认一句：").append(pendingQuestion);
+        } else {
+            sb.append("\n要是这样试完还是不行，就别再折腾了，直接报修更省事。");
+        }
+        return sb.toString();
+    }
+
     private String triedBeforeTip(DiagnosisSession previous) {
         List<String> steps = attemptedSteps(List.of(previous), true);
         if (steps.isEmpty()) {
-            // 上一轮是兜底文案、没有③步骤时，不要再说"上一轮的方法（上一轮的方法）"
-            return "看来上一轮的建议已经试过并且没有效果，我不再重复。"
-                    + "这种情况建议直接提交报修工单，由师傅上门检查，同时联系宿管说明情况。";
+            return "看得出来你刚才已经试过了，但还是没解决。我就不重复同样的方法了，这种情况直接报修吧，顺手把你试过的情况写上，师傅来得更快也更好判断。";
         }
-        String joined = steps.stream().limit(3).reduce((a, b) -> a + "；" + b).orElse("");
-        return "看来上一轮的方法（" + abbrev(joined, 160)
-                + "）已经试过并且没有效果，我不再重复这些步骤。"
-                + "这种情况建议直接提交报修工单，由师傅上门检查，同时联系宿管说明情况。";
+        String joined = steps.stream().limit(2).reduce((a, b) -> a + "、" + b).orElse("");
+        return "你前面已经试过" + abbrev(joined, 80) + "了，既然还没好，我就不绕回去了。这个情况建议直接提交报修，让师傅上门检查会更靠谱。";
     }
 
-    /** 从历史回答的"③分步操作"里抽出用户真正试过的步骤，供 Repair.vue 预填 */
     private List<String> attemptedSteps(List<DiagnosisSession> history, boolean triedBefore) {
         if (!triedBefore || history.isEmpty()) {
             return List.of();
         }
-        // 最新一轮可能是"试过了还是不行"的确认语，里面没有③。
-        // 从新往旧找第一份带步骤的回答，接力时才能把真正试过的动作带去报修页。
         String answer = null;
         for (int i = history.size() - 1; i >= 0; i--) {
             String candidate = history.get(i).getAnswer();
-            if (candidate != null && candidate.contains("③")) {
+            if (candidate != null && (candidate.contains("③") || candidate.matches("(?s).*\\d+[.、].*"))) {
                 answer = candidate;
                 break;
             }
@@ -389,17 +1035,14 @@ public class DiagnosisEngine {
         if (answer == null || answer.isBlank()) {
             return List.of();
         }
+        String section = answer;
         int start = answer.indexOf("③");
-        if (start < 0) {
-            return List.of();
+        if (start >= 0) {
+            int end = answer.indexOf("④", start);
+            section = answer.substring(start + 1, end < 0 ? answer.length() : end);
         }
-        int end = answer.indexOf("④", start);
-        String section = answer.substring(start + 1, end < 0 ? answer.length() : end);
         List<String> steps = new ArrayList<>();
         for (String line : section.split("\\r?\\n")) {
-            // 老种子答案是"1.动作；成功判据：…；2.动作；…"一行排开；
-            // 新格式是动作单独一行，下一行"↳ 怎么算有效：…"。
-            // 两种都要只取动作，判据不能塞进"试过的步骤"里。
             for (String part : line.split("[；;]")) {
                 if (part.contains("成功判据") || part.contains("怎么算有效") || part.contains("↳")) {
                     continue;
@@ -427,27 +1070,255 @@ public class DiagnosisEngine {
         return clean.length() <= max ? clean : clean.substring(0, max) + "…";
     }
 
-    /** meta 里只给引用溯源需要的最小字段，别把整段答案重复推一遍 */
+    private String nullToEmpty(String text) {
+        return text == null ? "" : text;
+    }
+
+    /** 引用卡片只带标题和短摘要，避免把整段答案再推一遍 */
     private Map<String, Object> briefMatch(DiagnosisResult.Match m) {
         Map<String, Object> brief = new HashMap<>();
+        String snippet = safeCitationText(m);
         brief.put("id", m.getId());
         brief.put("title", m.getTitle());
         brief.put("question", m.getQuestion());
         brief.put("similarity", m.getSimilarity());
+        brief.put("answer", snippet);
+        brief.put("snippet", snippet);
         return brief;
     }
 
-    /** 追问建议：用其余命中条目的标准问题，零成本制造"连续对话"感 */
-    private List<String> buildSuggestions(List<DiagnosisResult.Match> matches, boolean hide) {
-        if (hide || matches.size() < 2) {
-            return List.of();
+    private String safeCitationText(DiagnosisResult.Match match) {
+        String text = match.getQuestion();
+        if (text == null || text.isBlank()) {
+            text = match.getTitle();
         }
-        List<String> suggestions = new ArrayList<>();
-        matches.stream().skip(1).limit(2).forEach(m -> suggestions.add(m.getQuestion()));
-        return suggestions;
+        return abbrev(text, 160);
     }
 
-    /** 追加一段完整文本并推一个 delta 事件（非流式路径用） */
+    /** 去掉模型偶尔复述的提示词标题，保留给学生看的正文 */
+    private String sanitizeAssistantText(String text) {
+        if (text == null) {
+            return "";
+        }
+        String t = text.trim();
+        if (t.isEmpty()) {
+            return t;
+        }
+        StringBuilder cleaned = new StringBuilder();
+        for (String line : t.split("\\R")) {
+            String l = line.trim();
+            if (l.startsWith("你是校园宿舍维修助手")
+                    || l.startsWith("必须遵守")
+                    || l.startsWith("学生本轮描述")
+                    || l.startsWith("知识库依据")
+                    || l.startsWith("请只依据以上内容")) {
+                continue;
+            }
+            cleaned.append(line).append('\n');
+        }
+        String out = cleaned.toString().trim();
+        if (out.isEmpty()) {
+            return t;
+        }
+        if (containsReasoningDisclosure(out)) {
+            int finalSection = Math.max(out.lastIndexOf("**诊断**"), out.lastIndexOf("**判断**"));
+            if (finalSection >= 0) {
+                return out.substring(finalSection).trim();
+            }
+            return "我暂时无法确认安全的自行处理方法，请联系宿管提交报修。";
+        }
+        return out;
+    }
+
+
+    private Long previousMatchedKbId(Map<String, Object> previousAssistantState, List<DiagnosisSession> history) {
+        if (previousAssistantState != null) {
+            Object v = previousAssistantState.get("matchedKbId");
+            if (v instanceof Number n && n.longValue() > 0) return n.longValue();
+            if (v instanceof String str && !str.isBlank()) {
+                try { return Long.parseLong(str.trim()); } catch (Exception ignored) {}
+            }
+        }
+        if (history != null) {
+            for (int i = history.size() - 1; i >= 0; i--) {
+                Long id = history.get(i).getMatchedKbId();
+                if (id != null && id > 0) return id;
+            }
+        }
+        return null;
+    }
+
+    private String buildFollowUpAugmentedQuestion(String question,
+                                                  KnowledgeBase kb,
+                                                  Map<String, Object> previousAssistantState) {
+        StringBuilder sb = new StringBuilder();
+        if (kb != null) {
+            if (kb.getEquipmentType() != null && !kb.getEquipmentType().isBlank()) sb.append(kb.getEquipmentType()).append(' ');
+            if (kb.getFaultType() != null && !kb.getFaultType().isBlank()) sb.append(kb.getFaultType()).append(' ');
+            if (kb.getTitle() != null && !kb.getTitle().isBlank()) sb.append(kb.getTitle()).append(' ');
+        }
+        if (previousAssistantState != null) {
+            Object eq = previousAssistantState.get("equipmentType");
+            Object ft = previousAssistantState.get("faultType");
+            if (eq instanceof String s && !s.isBlank()) sb.append(s).append(' ');
+            if (ft instanceof String s && !s.isBlank()) sb.append(s).append(' ');
+        }
+        String q = question == null ? "" : question.trim();
+        sb.append(q);
+        return sb.toString().trim();
+    }
+
+    private List<DiagnosisSession> loadHistory(Long userId, String conversationId) {
+        if (userId == null || conversationId == null || conversationId.isBlank()) {
+            return List.of();
+        }
+        try {
+            List<DiagnosisSession> rows =
+                    diagnosisSessionRepository.findTop3ByConversationIdAndUserIdOrderByGmtCreateDesc(
+                            conversationId, userId);
+            if (rows == null || rows.isEmpty()) return List.of();
+            List<DiagnosisSession> asc = new ArrayList<>(rows);
+            Collections.reverse(asc);
+            return asc;
+        } catch (Exception e) {
+            log.warn("load diagnosis history failed: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    private DiagnosisSession latestTurn(List<DiagnosisSession> history) {
+        return history.get(history.size() - 1);
+    }
+
+    private Map<String, Object> loadLatestAssistantState(Long userId, String conversationId) {
+        try {
+            String json = aiConversationService.latestAssistantStructuredData(userId, conversationId);
+            if (json == null || json.isBlank()) return Map.of();
+            Map<String, Object> map = objectMapper.readValue(json, new TypeReference<Map<String, Object>>() {});
+            return map == null ? Map.of() : map;
+        } catch (Exception e) {
+            log.warn("load latest assistant state failed: {}", e.getMessage());
+            return Map.of();
+        }
+    }
+
+    private String answeredPendingQuestion(String answer, Map<String, Object> previousState) {
+        if (previousState == null || previousState.isEmpty()) return null;
+        String pendingQuestion = stateText(previousState, "pendingQuestion");
+        if (pendingQuestion == null || pendingQuestion.isBlank()) return null;
+        Object suggestions = previousState.get("suggestions");
+        List<String> options = suggestions instanceof List<?> values
+                ? values.stream().filter(String.class::isInstance).map(String.class::cast).toList()
+                : List.of();
+        return questionPlanner.isAnswerToPendingQuestion(answer, pendingQuestion, options)
+                ? pendingQuestion : null;
+    }
+
+    private boolean previousSuggestedRepair(List<DiagnosisSession> history,
+                                            Map<String, Object> previousAssistantState) {
+        String nextAction = stateText(previousAssistantState, "nextAction");
+        if ("REDIRECT_REPAIR".equalsIgnoreCase(nextAction)) return true;
+        String diagnosisMode = stateText(previousAssistantState, "diagnosisMode");
+        if ("REPAIR_REDIRECT".equalsIgnoreCase(diagnosisMode)) return true;
+        if (history == null || history.isEmpty()) return false;
+        String answer = latestTurn(history).getAnswer();
+        return answer != null
+                && (answer.contains("报修") && (answer.contains("提交") || answer.contains("直接") || answer.contains("联系宿管")));
+    }
+
+    private List<Map<String, Object>> evidencePayload(DiagnosisResult result, List<DiagnosisResult.Match> matches) {
+        List<Map<String, Object>> list = new ArrayList<>();
+        List<DiagnosisResult.Evidence> evidences = result == null ? null : result.getEvidence();
+        if (evidences == null || evidences.isEmpty()) {
+            if (matches == null) return list;
+            for (DiagnosisResult.Match m : matches) {
+                Map<String, Object> e = new HashMap<>();
+                e.put("knowledgeId", m.getId());
+                e.put("title", m.getTitle());
+                e.put("snippet", m.getAnswer());
+                e.put("similarity", m.getSimilarity());
+                e.put("sourceType", "KNOWLEDGE_BASE");
+                list.add(e);
+            }
+            return list;
+        }
+        for (DiagnosisResult.Evidence ev : evidences) {
+            Map<String, Object> e = new HashMap<>();
+            e.put("knowledgeId", ev.getKnowledgeId());
+            e.put("title", ev.getTitle());
+            e.put("snippet", ev.getSnippet());
+            e.put("similarity", ev.getSimilarity());
+            e.put("sourceType", ev.getSourceType());
+            list.add(e);
+        }
+        return list;
+    }
+
+    private String softenChatText(String text) {
+        if (text == null || text.isBlank()) return text;
+        String out = text.replace("**", "")
+                .replace("### ", "")
+                .replace("## ", "")
+                .replace("# ", "")
+                .replace("\r\n", "\n");
+        // Remove common robotic labels the model may still emit
+        String[] labels = {
+                "先做两步简单确认：", "先做两步简单确认:", "日常可先自行处理：", "日常可先自行处理:",
+                "成功判断：", "成功判断:", "成功判据：", "成功判据:", "判定标准：", "判定标准:",
+                "需要提醒你：", "需要提醒你:", "另外想确认一下：", "另外想确认一下:",
+                "注意：", "注意:", "建议这样做：", "建议这样做:",
+                "你可以先做这几步：", "你可以先做这几步:", "先判断方向：", "先判断方向:",
+                "什么时候停止自行处理并报修：", "什么时候停止自行处理并报修:",
+                "如果按上面步骤仍无法解决、问题反复出现，或出现异响、异味、漏水、漏电等异常，请立即停止自行处理并提交报修。",
+                "如果按上面步骤仍无法解决、问题反复出现，或出现异响、异味、漏水、漏电等异常，请停止自行处理并提交报修。"
+        };
+        for (String label : labels) {
+            out = out.replace(label + "\n", "").replace(label, "");
+        }
+        StringBuilder cleaned = new StringBuilder();
+        for (String line : out.split("\n")) {
+            String l = line.trim();
+            if (l.startsWith("|") && l.endsWith("|")) continue;
+            if (l.matches("^[-: |]{3,}$")) continue;
+            if (l.matches("^[一二三四五六七八九十]+、.{0,20}$")) continue;
+            l = l.replaceFirst("^\\d+[.、]\\s*", "");
+            l = l.replaceFirst("^[-•]\\s*", "");
+            if (l.isEmpty()) {
+                if (cleaned.length() > 0 && cleaned.charAt(cleaned.length() - 1) != '\n') {
+                    cleaned.append('\n');
+                }
+                continue;
+            }
+            cleaned.append(l).append('\n');
+        }
+        out = cleaned.toString().replaceAll("\n{3,}", "\n\n").trim();
+        return out;
+    }
+
+    private List<DiagnosisResult.Evidence> buildEvidence(List<DiagnosisResult.Match> matches) {
+        if (matches == null || matches.isEmpty()) return List.of();
+        List<DiagnosisResult.Evidence> list = new ArrayList<>();
+        for (DiagnosisResult.Match m : matches) {
+            DiagnosisResult.Evidence e = new DiagnosisResult.Evidence();
+            e.setKnowledgeId(m.getId());
+            e.setTitle(m.getTitle());
+            e.setSourceType("KNOWLEDGE_BASE");
+            e.setSimilarity(m.getSimilarity());
+            String snippet = m.getAnswer();
+            if (snippet != null && snippet.length() > 120) snippet = snippet.substring(0, 120) + "...";
+            e.setSnippet(snippet);
+            list.add(e);
+        }
+        return list;
+    }
+
+    private boolean containsReasoningDisclosure(String text) {
+        return List.of("分析用户输入", "识别核心问题", "起草回复结构", "自我修正",
+                        "对照约束进行审查", "最终润色", "最终输出生成")
+                .stream()
+                .anyMatch(text::contains);
+    }
+
     private void appendDelta(DiagnosisEventSink sink, StringBuilder fullAnswer, String text) {
         fullAnswer.append(text);
         sink.emit("delta", Map.of("text", text));

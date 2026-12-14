@@ -15,7 +15,7 @@ public final class DiagnosisRules {
 
     /** 涉及水电火气的高危词：命中后只给安全提示，绝不让模型输出操作步骤 */
     public static final List<String> EMERGENCY_WORDS = List.of(
-            "爆管", "漏电", "起火", "着火", "冒烟", "煤气", "燃气味", "瓦斯",
+            "爆管", "漏电", "起火", "着火", "冒烟", "烟", "火花", "煤气", "燃气味", "瓦斯",
             "跳闸合不上", "合不上闸", "电火花", "烧焦", "触电感", "触电", "水浸",
             // 学生口语里的高危说法，一律只给安全提示
             "冒火星", "有焦味", "焦糊味", "糊味", "电人", "电击", "打火",
@@ -83,7 +83,33 @@ public final class DiagnosisRules {
     }
 
     public static boolean isEmergency(String question) {
-        return containsAny(question, EMERGENCY_WORDS);
+        if (question == null || question.isBlank()) {
+            return false;
+        }
+        String normalized = question.toLowerCase();
+        return EMERGENCY_WORDS.stream().anyMatch(word -> containsUnnegated(normalized, word.toLowerCase()));
+    }
+
+    private static boolean containsUnnegated(String text, String word) {
+        int index = text.indexOf(word);
+        while (index >= 0) {
+            String prefix = text.substring(Math.max(0, index - 8), index);
+            int contrast = Math.max(
+                    Math.max(prefix.lastIndexOf("但是"), prefix.lastIndexOf("不过")),
+                    Math.max(prefix.lastIndexOf("然而"), Math.max(prefix.lastIndexOf("但"), prefix.lastIndexOf("却"))));
+            if (contrast >= 0) {
+                prefix = prefix.substring(contrast + 1);
+            }
+            if (containsAny(prefix, List.of("有没有", "是否有", "有无", "不确定", "不知道", "不清楚",
+                    "不排除", "不能排除", "不是没有", "并非没有"))) {
+                return true;
+            }
+            if (!containsAny(prefix, List.of("没有", "没", "未", "无", "不"))) {
+                return true;
+            }
+            index = text.indexOf(word, index + word.length());
+        }
+        return false;
     }
 
     public static boolean isRepairRelated(String question) {
