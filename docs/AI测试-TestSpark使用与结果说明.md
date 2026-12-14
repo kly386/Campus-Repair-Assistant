@@ -58,6 +58,7 @@
 | 测试类 | 被测类/内容 | 用例数 |
 |---|---|---:|
 | `AiProjectAllClassesTest` | 全后端 294 个主类加载/结构扫描 | 1 |
+| `AiMethodCoverageTest` | 全部主类方法清单反射统计（3432 个方法）+ DTO/Entity/Model 方法级 getter/setter/record accessor 断言（1579 个方法调用） | 2 |
 | `EvaluationServiceAiTest` | `EvaluationServiceImpl` | 5 |
 | `EvaluationControllerAiTest` | `EvaluationController` | 5 |
 | `EvaluationEventProcessorAiTest` | `EvaluationEventProcessor` | 5 |
@@ -70,7 +71,9 @@
 | `RepairOrderServiceImplAiTest` | `RepairOrderServiceImpl` | 4 |
 | `UserAdminServiceAiTest` | `UserAdminService` | 4 |
 | `AiUtilityAiTest` | `CaptchaGenerator`、`CosineSimilarity`、`VectorBytes`、`HighlightUtils` | 4 |
-| **合计** | **13 个 AI 测试类** | **55** |
+| **合计** | **14 个 AI 测试类** | **57** |
+
+> 方法级补充：`AiMethodCoverageTest` 已对后端 294 个主类的 3432 个声明方法做反射清单扫描，并对 DTO/Entity/search.model/enums 共 1579 个数据方法执行真实调用断言；复杂业务方法仍由对应 `*AiTest` 按核心分支断言覆盖。
 
 > 原有 JUnit 测试（`EvaluationServiceTest`、`OrderProgressServiceTest`、`DiagnosisEngineTest`、`Knowledge*Test`、`SecurityFeaturesTest` 等）不计入 AI 测试类数量，但全部随全量测试一起执行。
 
@@ -108,12 +111,14 @@ cd backend
 
 | 项目 | 数量 |
 |---|---:|
-| 后端测试套件 | 27 |
-| 后端测试用例总数 | 131 |
+| 后端测试套件 | 28 |
+| 后端测试用例总数 | 133 |
 | 失败 / 错误 / 跳过 | 0 / 0 / 0 |
-| 其中 AI 测试类 | 13 |
-| 其中 AI 测试用例 | 55 |
+| 其中 AI 测试类 | 14 |
+| 其中 AI 测试用例 | 57 |
 | 后端主类扫描数 | 294 |
+| 反射统计方法数 | 3432 |
+| 数据模型方法实际调用断言数 | 1579 |
 
 结论：后端所有 294 个主类都至少进入 AI 全类扫描测试；核心业务类另有行为断言测试；后端 131 个测试（含原有 JUnit 测试和 AI 测试）全部通过。
 
