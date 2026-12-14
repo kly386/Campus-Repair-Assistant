@@ -1,4 +1,4 @@
-﻿import http from './http';
+import http from './http';
 
 /**
  * AI 智能解析：文本 + 拍照 -> 类别/楼栋/房间/紧急度/置信度

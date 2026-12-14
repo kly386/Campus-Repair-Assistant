@@ -1,4 +1,4 @@
-﻿<template>
+<template>
   <div class="repair-page">
     <div class="page-header">
       <div>
