@@ -12,6 +12,7 @@ import com.example.campusrepair.exception.ErrorCode;
 import com.example.campusrepair.repository.NotificationRepository;
 import com.example.campusrepair.repository.OrderStatusLogRepository;
 import com.example.campusrepair.repository.RepairOrderRepository;
+import com.example.campusrepair.mq.StreamEventPublisher;
 import com.example.campusrepair.security.LoginPrincipal;
 import com.example.campusrepair.service.impl.OrderProgressServiceImpl;
 import org.junit.jupiter.api.AfterEach;
@@ -46,6 +47,8 @@ class OrderProgressServiceTest {
     private OrderStatusLogRepository statusLogRepository;
     @Mock
     private NotificationRepository notificationRepository;
+    @Mock
+    private StreamEventPublisher streamEventPublisher;
 
     @AfterEach
     void clearContext() {
@@ -291,7 +294,8 @@ class OrderProgressServiceTest {
     }
 
     private OrderProgressServiceImpl service() {
-        return new OrderProgressServiceImpl(repairOrderRepository, statusLogRepository, notificationRepository);
+        return new OrderProgressServiceImpl(repairOrderRepository, statusLogRepository,
+                notificationRepository, streamEventPublisher);
     }
 
     private RepairOrder order(Long id, String status, Long workerId, Long studentId, int version) {
