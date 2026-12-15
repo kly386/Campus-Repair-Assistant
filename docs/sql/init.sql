@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS `user` (
 CREATE TABLE IF NOT EXISTS `repair_category` (
     `id`           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '类别ID',
     `name`         VARCHAR(50)  NOT NULL COMMENT '类别名称',
-    `code`         VARCHAR(30)  DEFAULT NULL COMMENT '类别编码: WATER_ELECTRIC/NETWORK/FURNITURE/OTHER',
+    `code`         VARCHAR(30)  DEFAULT NULL COMMENT '分类码: WATER/NETWORK/FURNITURE/APPLIANCE/OTHER/ELECTRIC/CIVIL',
     `description`  VARCHAR(200) DEFAULT NULL COMMENT '描述',
     `parent_id`    BIGINT UNSIGNED DEFAULT NULL COMMENT '父类别ID(逻辑关联本表,支持多级)',
     `is_self_fix`  TINYINT(1) UNSIGNED NOT NULL DEFAULT 0 COMMENT '是否可自助解决: 1是/0否',
@@ -358,17 +358,21 @@ INSERT INTO `user` (`username`, `password`, `real_name`, `role`)
 SELECT 'admin', 'admin123', '系统管理员', 'ADMIN'
 WHERE NOT EXISTS (SELECT 1 FROM `user` WHERE `username` = 'admin');
 
--- 初始故障类别（部分可自助解决）
-INSERT INTO `repair_category` (`name`, `code`, `description`, `is_self_fix`)
-SELECT s.`name`, s.`code`, s.`description`, s.`is_self_fix`
+-- 初始故障类别（标准7类；code 唯一；id 预留用于新库初始化）
+-- 初始故障类别（标准7类；code 唯一；id 预留用于新库初始化）
+-- 说明：id=1 保留给“水类故障”（兼容历史水电维修工单）；电类故障使用 id=6（新单优先选择）。
+INSERT INTO `repair_category` (`id`, `name`, `code`, `description`, `is_self_fix`)
+SELECT s.`id`, s.`name`, s.`code`, s.`description`, s.`is_self_fix`
 FROM (
-    SELECT '水电维修' AS `name`, 'WATER_ELECTRIC' AS `code`, '水龙头、电灯、插座等' AS `description`, 0 AS `is_self_fix` UNION ALL
-    SELECT '网络故障', 'NETWORK', '路由器、校园网连接问题', 1 UNION ALL
-    SELECT '门窗家具', 'FURNITURE', '门锁、抽屉、床架等', 0 UNION ALL
-    SELECT '宿舍电器', 'OTHER', '热水器、空调、洗衣机等', 0 UNION ALL
-    SELECT '报修咨询', 'OTHER', '其他咨询类问题', 1
+    SELECT 1 AS `id`, '水类故障' AS `name`, 'WATER' AS `code`, '水龙头/水压/冲水/堵塞/漏水爆管/水表等' AS `description`, 0 AS `is_self_fix` UNION ALL
+    SELECT 2, '网络通讯', 'NETWORK', '校园网认证/WiFi/网线/路由交换机/座机等', 1 UNION ALL
+    SELECT 3, '门窗家具', 'FURNITURE', '门锁钥匙/门窗玻璃/床桌柜抽屉等', 0 UNION ALL
+    SELECT 4, '设备与电器', 'APPLIANCE', '空调/热水器/直饮水机/洗衣机等设备', 0 UNION ALL
+    SELECT 5, '其他报修', 'OTHER', '无法归类或咨询类问题（兜底）', 1 UNION ALL
+    SELECT 6, '电类故障', 'ELECTRIC', '灯具开关插座/电表/停电跳闸/风扇路灯等', 0 UNION ALL
+    SELECT 7, '土建设施', 'CIVIL', '地砖墙面/台盆便器损坏/吊顶公共设施等', 0
 ) s
-WHERE NOT EXISTS (SELECT 1 FROM `repair_category` c WHERE c.`name` = s.`name`);
+WHERE NOT EXISTS (SELECT 1 FROM `repair_category` c WHERE c.`id` = s.`id` OR c.`code` = s.`code` OR c.`name` = s.`name`);
 
 -- 系统配置默认值（派单权重、RAG 相似度阈值等）
 INSERT INTO `system_config` (`config_key`, `config_value`, `description`) VALUES

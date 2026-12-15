@@ -176,6 +176,7 @@ import { fetchOrderEvaluation, submitEvaluation } from '../api/evaluations';
 import { authState, hasPermission } from '../auth/session';
 import { formatApiError } from '../api/http';
 import { track } from '../utils/track';
+import { getRepairCategoryName } from '../constants/repairCategories';
 
 const STATUS_TEXT = {
   SUBMITTED: '待派单', ASSIGNED: '已派单', ON_THE_WAY: '上门中', PROCESSING: '处理中',
@@ -187,8 +188,6 @@ const STATUS_TAG = {
 };
 const EMERGENCY_TEXT = { LOW: '一般', MEDIUM: '较急', HIGH: '紧急' };
 const EMERGENCY_TAG = { LOW: 'info', MEDIUM: 'warning', HIGH: 'danger' };
-const CATEGORIES = { 1: '水电维修', 2: '网络故障', 3: '门窗家具', 4: '报修咨询' };
-
 const loading = ref(false);
 const orders = ref([]);
 const keyword = ref('');
@@ -236,7 +235,9 @@ function onRowClick(row, _column, event) {
   track('click', { targetType: 'order', targetId: row.id, page: '/orders' });
 }
 
-function categoryName(id) { return CATEGORIES[id] || (id ? `类别#${id}` : '-'); }
+function categoryName(id) {
+  return getRepairCategoryName(id);
+}
 function emergencyText(v) { return EMERGENCY_TEXT[String(v || '').toUpperCase()] || v || '-'; }
 function emergencyTag(v) { return EMERGENCY_TAG[String(v || '').toUpperCase()] || 'info'; }
 function statusText(v) { return STATUS_TEXT[v] || v || '-'; }

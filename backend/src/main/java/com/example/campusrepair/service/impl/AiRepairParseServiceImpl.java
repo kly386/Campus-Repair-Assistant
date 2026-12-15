@@ -103,10 +103,10 @@ public class AiRepairParseServiceImpl implements AiRepairParseService {
         String llmCategory = llm == null ? null : llm.path("category").asText(null);
         Map<String, Object> matched = matchCategory(llmCategory, categories);
         Long categoryId = matched == null ? fallbackOtherId(categories) : asLong(matched.get("id"));
-        String categoryName = matched == null ? "报修咨询" : (String) matched.get("name");
+        String categoryName = matched == null ? "其他报修" : (String) matched.get("name");
         String categoryCode = matched == null ? "OTHER" : (String) matched.get("code");
         if (matched == null) {
-            notes.add("AI 类别不可识别，已回落 OTHER");
+            notes.add("AI 分类不可识别，已回落 其他报修(OTHER)");
         }
 
         // 置信度：正则命中抬升，纯 LLM 用其自评，降级给低值

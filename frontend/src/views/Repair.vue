@@ -21,17 +21,25 @@
       <el-form ref="formRef" :model="form" :rules="rules" label-width="96px" class="repair-form">
         <el-divider content-position="left">故障信息</el-divider>
 
-        <el-form-item label="故障描述" prop="description">
+        <el-form-item label="问题描述" prop="description">
           <el-input v-model="form.description" type="textarea" :rows="4" maxlength="500" show-word-limit
                     placeholder="请描述故障现象、发生时间、影响范围，例如：3号宿舍楼302空调不制冷，昨晚开始" />
         </el-form-item>
 
-        <el-form-item label="故障类型" prop="categoryId">
-          <el-select v-model="form.categoryId" placeholder="请选择故障类型" clearable style="width: 260px">
-            <el-option v-for="c in categories" :key="c.id" :label="c.name" :value="c.id" />
-          </el-select>
+        <el-form-item label="故障分类" prop="categoryId">
+          <el-select v-model="form.categoryId" placeholder="请选择故障分类" clearable style="width: 320px" @change="form.subIssue = ''">
+              <el-option v-for="c in categories" :key="c.id" :label="c.name" :value="c.id" />
+            </el-select>
           <span class="field-tip">AI 识别后可手动修改</span>
         </el-form-item>
+
+          <el-form-item label="具体问题" prop="subIssue">
+            <el-select v-model="form.subIssue" placeholder="请选择具体问题（可选）" clearable style="width: 360px" :disabled="!form.categoryId">
+              <el-option-group v-for="c in categories.filter(x => x.id === form.categoryId)" :key="c.id" :label="c.name">
+                <el-option v-for="item in c.items" :key="item" :label="item" :value="item" />
+              </el-option-group>
+            </el-select>
+          </el-form-item>
 
         <el-form-item label="现场照片">
           <div class="upload-block">
@@ -69,12 +77,12 @@
           <el-input v-model="form.room" placeholder="例如：302 / 机房201" maxlength="50" />
         </el-form-item>
 
-        <el-form-item label="预约时间" prop="appointmentTime">
+        <el-form-item label="期望上门时间">
           <el-date-picker v-model="form.appointmentTime" type="datetime" placeholder="选择期望上门时间"
                           value-format="YYYY-MM-DDTHH:mm:ss" :disabled-date="disabledPastDate" style="width: 260px" />
         </el-form-item>
 
-        <el-form-item label="紧急程度" prop="emergencyLevel">
+        <el-form-item label="紧急程度">
           <el-radio-group v-model="form.emergencyLevel">
             <el-radio value="low">一般</el-radio>
             <el-radio value="medium">较急</el-radio>
@@ -134,22 +142,19 @@ import { batchUpload, listByOrder, getSignedUrl } from '../api/files'
 import { authState } from '../auth/session'
 import { me } from '../api/auth'
 import { track } from '../utils/track'
+import { REPAIR_CATEGORIES, getRepairCategoryName } from '../constants/repairCategories'
 
 const route = useRoute()
 const router = useRouter()
 const formRef = ref(null)
 const fileInput = ref(null)
 
-const categories = [
-  { id: 1, name: '水电维修', code: 'WATER_ELECTRIC' },
-  { id: 2, name: '网络故障', code: 'NETWORK' },
-  { id: 3, name: '门窗家具', code: 'FURNITURE' },
-  { id: 4, name: '报修咨询', code: 'OTHER' }
-]
+const categories = REPAIR_CATEGORIES
 
 const defaultForm = () => ({
   description: '',
   categoryId: null,
+  subIssue: '',
   building: '',
   room: '',
   appointmentTime: '',
@@ -229,7 +234,7 @@ function emergencyText(level) {
 }
 
 function categoryName(id) {
-  return categories.find((c) => c.id === id)?.name || '未选择'
+  return getRepairCategoryName(id)
 }
 
 function disabledPastDate(time) {
@@ -356,9 +361,10 @@ async function handleSubmit() {
   try {
     const pr = parseResult.value
     const h = handoff.value
+    const detail = form.value.subIssue ? `【具体问题】${form.value.subIssue}\n` : ''
     const order = await createOrder({
-      title: (pr && pr.title) || h?.question?.slice(0, 50) || form.value.description?.slice(0, 50) || '报修',
-      description: form.value.description,
+      title: (pr && pr.title) || form.value.subIssue?.slice(0, 50) || h?.question?.slice(0, 50) || form.value.description?.slice(0, 50) || '报修',
+      description: detail + (form.value.description || ''),
       categoryId: form.value.categoryId,
       building: form.value.building,
       room: form.value.room,
@@ -366,8 +372,8 @@ async function handleSubmit() {
       emergencyLevel: (form.value.emergencyLevel || 'low').toUpperCase(),
       contactPhone: form.value.contactPhone,
       backupPhone: form.value.backupPhone || null,
-      aiParsedInfo: pr ? pr.aiParsedInfo : diagnosisInfo(),
-      aiConfidence: pr ? pr.confidence : null
+      aiParsedInfo: pr ? pr.aiParsedInfo : (h ? JSON.stringify(diagnosisInfo(h)) : null),
+      aiConfidence: pr ? pr.confidence : (h ? 0.75 : null)
     })
     const newOrderId = order.id
     orderId.value = newOrderId
