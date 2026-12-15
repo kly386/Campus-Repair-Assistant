@@ -34,7 +34,7 @@ public class AiAttachmentService {
         if (s3 == null || !minioProperties.isReady()) {
             throw new IllegalStateException("未配置 MinIO，无法上传附件");
         }
-        String original = file.getOriginalFilename() == null ? "upload" : file.getOriginalFilename();
+        String original = com.example.campusrepair.security.FileSecurityValidator.validate(file);
         String safeName = original.replaceAll("[^a-zA-Z0-9._-]", "_");
         String key = "ai-chat/" + userId + "/" + UUID.randomUUID() + "-" + safeName;
         try {

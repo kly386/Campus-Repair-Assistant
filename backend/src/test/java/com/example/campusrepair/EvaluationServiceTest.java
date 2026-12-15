@@ -2,6 +2,7 @@ package com.example.campusrepair;
 
 import com.example.campusrepair.config.AuthContext;
 import com.example.campusrepair.dto.EvaluationRequest;
+import com.example.campusrepair.entity.KnowledgeBase;
 import com.example.campusrepair.entity.Notification;
 import com.example.campusrepair.entity.OrderEvaluation;
 import com.example.campusrepair.entity.RepairOrder;
@@ -10,6 +11,7 @@ import com.example.campusrepair.exception.AuthException;
 import com.example.campusrepair.repository.NotificationRepository;
 import com.example.campusrepair.repository.OrderEvaluationRepository;
 import com.example.campusrepair.repository.RepairOrderRepository;
+import com.example.campusrepair.repository.KnowledgeBaseRepository;
 import com.example.campusrepair.security.LoginPrincipal;
 import com.example.campusrepair.service.impl.EvaluationServiceImpl;
 import org.junit.jupiter.api.AfterEach;
@@ -38,6 +40,8 @@ class EvaluationServiceTest {
     private OrderEvaluationRepository evaluationRepository;
     @Mock
     private NotificationRepository notificationRepository;
+    @Mock
+    private KnowledgeBaseRepository knowledgeBaseRepository;
 
     @AfterEach
     void clearContext() {
@@ -102,8 +106,56 @@ class EvaluationServiceTest {
         verify(evaluationRepository, never()).save(any(OrderEvaluation.class));
     }
 
+    @Test
+    void shouldCreatePendingKnowledgeCandidateWhenScoreHighAndResultPresent() {
+        loginStudent(9L);
+        RepairOrder order = order(24L, OrderStatus.COMPLETED.name(), 9L, 8L);
+        order.setTitle("宿舍风扇不转");
+        order.setDescription("风扇通电后完全不转");
+        order.setResult("更换风扇电容后恢复正常");
+        when(repairOrderRepository.findByIdForUpdate(24L)).thenReturn(Optional.of(order));
+        when(evaluationRepository.existsByOrderId(24L)).thenReturn(false);
+        when(evaluationRepository.save(any(OrderEvaluation.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+        when(knowledgeBaseRepository.existsBySourceOrderId(24L)).thenReturn(false);
+        when(knowledgeBaseRepository.save(any(KnowledgeBase.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+        EvaluationServiceImpl service = service();
+
+        service.submit(request(24L, 5, "修得很好"));
+
+        ArgumentCaptor<KnowledgeBase> captor = ArgumentCaptor.forClass(KnowledgeBase.class);
+        verify(knowledgeBaseRepository).save(captor.capture());
+        KnowledgeBase candidate = captor.getValue();
+        assertEquals("ORDER", candidate.getSource());
+        assertEquals(24L, candidate.getSourceOrderId());
+        assertEquals("PENDING", candidate.getReviewStatus());
+        assertEquals("PENDING", candidate.getIndexStatus());
+        assertEquals(0, candidate.getHelpful());
+        assertEquals("宿舍风扇不转", candidate.getTitle());
+        assertEquals("风扇通电后完全不转", candidate.getQuestion());
+        assertEquals("更换风扇电容后恢复正常", candidate.getAnswer());
+    }
+
+    @Test
+    void shouldSkipKnowledgeCandidateWhenScoreBelowThreshold() {
+        loginStudent(9L);
+        RepairOrder order = order(25L, OrderStatus.COMPLETED.name(), 9L, 8L);
+        order.setResult("更换风扇电容后恢复正常");
+        when(repairOrderRepository.findByIdForUpdate(25L)).thenReturn(Optional.of(order));
+        when(evaluationRepository.existsByOrderId(25L)).thenReturn(false);
+        when(evaluationRepository.save(any(OrderEvaluation.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+        EvaluationServiceImpl service = service();
+
+        service.submit(request(25L, 3, "一般"));
+
+        verify(knowledgeBaseRepository, never()).save(any(KnowledgeBase.class));
+    }
+
     private EvaluationServiceImpl service() {
-        return new EvaluationServiceImpl(repairOrderRepository, evaluationRepository, notificationRepository);
+        return new EvaluationServiceImpl(repairOrderRepository, evaluationRepository,
+                notificationRepository, knowledgeBaseRepository);
     }
 
     private void loginStudent(Long userId) {

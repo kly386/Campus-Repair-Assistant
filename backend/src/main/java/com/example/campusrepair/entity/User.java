@@ -1,10 +1,13 @@
 package com.example.campusrepair.entity;
 
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.PrePersist;
+import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
 import lombok.Data;
 
@@ -37,21 +40,37 @@ public class User {
     @Column(name = "password", nullable = false, length = 100)
     private String password;
 
-    @Column(name = "real_name", nullable = false, length = 50)
+    @Convert(converter = com.example.campusrepair.security.AesStringAttributeConverter.class)
+    @Column(name = "real_name", nullable = false, length = 255)
     private String realName;
 
     /** 兼容字段：STUDENT / WORKER / ADMIN。 */
     @Column(name = "role", nullable = false, length = 20)
     private String role;
 
-    @Column(name = "phone", length = 20)
+    @Convert(converter = com.example.campusrepair.security.AesStringAttributeConverter.class)
+    @Column(name = "phone", length = 255)
     private String phone;
 
-    @Column(name = "email", length = 100)
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @Column(name = "phone_hash", length = 64)
+    private String phoneHash;
+
+    @Convert(converter = com.example.campusrepair.security.AesStringAttributeConverter.class)
+    @Column(name = "email", length = 255)
     private String email;
 
-    @Column(name = "wx_openid", length = 64)
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @Column(name = "email_hash", length = 64)
+    private String emailHash;
+
+    @Convert(converter = com.example.campusrepair.security.AesStringAttributeConverter.class)
+    @Column(name = "wx_openid", length = 255)
     private String wxOpenid;
+
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @Column(name = "wx_hash", length = 64)
+    private String wxHash;
 
     /** 账号状态：ACTIVE / LOCKED / DISABLED。 */
     @Column(name = "status", nullable = false, length = 20)
@@ -78,4 +97,15 @@ public class User {
 
     @Column(name = "gmt_modified", insertable = false, updatable = false)
     private LocalDateTime gmtModified;
+
+    @PrePersist
+    @PreUpdate
+    public void refreshBlindIndexes() {
+        phoneHash = com.example.campusrepair.security.BlindIndexUtil.hmac(
+                phone == null ? null : phone.trim());
+        emailHash = com.example.campusrepair.security.BlindIndexUtil.hmac(
+                email == null ? null : email.trim().toLowerCase());
+        wxHash = com.example.campusrepair.security.BlindIndexUtil.hmac(
+                wxOpenid == null ? null : wxOpenid.trim());
+    }
 }

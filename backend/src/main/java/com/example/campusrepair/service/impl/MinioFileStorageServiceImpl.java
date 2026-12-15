@@ -16,6 +16,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.util.DigestUtils;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 import software.amazon.awssdk.core.ResponseInputStream;
@@ -78,6 +79,8 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
     private static final int MAX_PART_NUMBER = 10000;             // S3 协议：分片编号 1~10000
     private static final String TYPE_SMALL = "small";
     private static final String TYPE_MULTIPART = "multipart";
+    /** 秒传产生的新元数据：复用已有 objectKey，不重复占用存储 */
+    private static final String TYPE_INSTANT = "instant";
 
     private final MinioProperties minioProperties;
     private final FileObjectRepository fileObjectRepository;
@@ -126,7 +129,8 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
             if (file.isEmpty()) {
                 continue;
             }
-            String objectKey = buildObjectKey(orderId, file.getOriginalFilename());
+            String safeFileName = com.example.campusrepair.security.FileSecurityValidator.validate(file);
+            String objectKey = buildObjectKey(orderId, safeFileName);
             try (InputStream in = file.getInputStream()) {
                 s3Client.putObject(PutObjectRequest.builder()
                                 .bucket(minioProperties.getBucket())
@@ -139,10 +143,11 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
                 throw translate(e, "MinIO 上传失败");
             }
             FileObject meta = new FileObject();
-            meta.setFileName(file.getOriginalFilename());
+            meta.setFileName(safeFileName);
             meta.setObjectKey(objectKey);
             meta.setFileSize(file.getSize());
             meta.setContentType(file.getContentType());
+            meta.setMd5(md5Of(file));
             meta.setFileType(TYPE_SMALL);
             meta.setOrderId(orderId);
             metas.add(meta);
@@ -198,7 +203,8 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
     @Override
     public Map<String, String> initMultipartUpload(String fileName, Long orderId) {
         requireMinioReady();
-        String objectKey = buildObjectKey(orderId, fileName);
+        String safeFileName = com.example.campusrepair.security.FileSecurityValidator.validateFileName(fileName);
+        String objectKey = buildObjectKey(orderId, safeFileName);
         try {
             CreateMultipartUploadResponse init = s3Client.createMultipartUpload(
                     CreateMultipartUploadRequest.builder()
@@ -213,7 +219,7 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
             jdbcTemplate.update(
                     "INSERT INTO file_object (file_name, object_key, file_size, content_type, md5, "
                             + "file_type, order_id, upload_id, gmt_create) VALUES (?,?,?,?,?,?,?,?,?)",
-                    fileName, objectKey, null, null, null, TYPE_MULTIPART, null, uploadId, LocalDateTime.now());
+                    safeFileName, objectKey, null, null, null, TYPE_MULTIPART, null, uploadId, LocalDateTime.now());
 
             log.info("初始化分片上传: uploadId={}, objectKey={}", uploadId, objectKey);
             Map<String, String> result = new HashMap<>();
@@ -254,9 +260,7 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "分片编号越界（S3 协议要求 1~" + MAX_PART_NUMBER + "）: " + chunkIndex);
         }
-        if (chunk.getSize() > MAX_CHUNK_SIZE) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "单分片超过 10MB 限制");
-        }
+        com.example.campusrepair.security.FileSecurityValidator.validateChunk(chunk, MAX_CHUNK_SIZE);
         try (InputStream in = chunk.getInputStream()) {
             // S3 元件编号从 1 开始，同一 uploadId 内必须唯一
             UploadPartResponse part = s3Client.uploadPart(
@@ -278,7 +282,7 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
     }
 
     @Override
-    public FileObject completeMultipartUpload(String uploadId, Long orderId) {
+    public FileObject completeMultipartUpload(String uploadId, Long orderId, String md5) {
         requireMinioReady();
         String objectKey = resolveObjectKey(uploadId);
         if (objectKey == null) {
@@ -329,12 +333,27 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
         } catch (Exception e) {
             throw translate(e, "合并后读取对象信息失败");
         }
+        // 合并后读取文件头做最终魔数校验，防止分片上传绕过小文件校验
+        try (ResponseInputStream<GetObjectResponse> headStream = s3Client.getObject(
+                GetObjectRequest.builder()
+                        .bucket(minioProperties.getBucket())
+                        .key(objectKey)
+                        .range("bytes=0-31")
+                        .build())) {
+            com.example.campusrepair.security.FileSecurityValidator.validateMagic(
+                    fileNameOfObjectKey(objectKey), headStream.readNBytes(32));
+        } catch (ResponseStatusException e) {
+            throw e;
+        } catch (Exception e) {
+            throw translate(e, "合并后文件安全校验失败");
+        }
 
-        // 会话已终结：更新 init 时预落的行（补充大小/类型/归属工单），保持一行整记录
+        // 会话已终结：更新 init 时预落的行（补充大小/类型/归属工单/内容指纹），保持一行整记录
+        String normalizedMd5 = normalizeMd5(md5);
         jdbcTemplate.update(
-                "UPDATE file_object SET file_size = ?, content_type = ?, order_id = ? "
+                "UPDATE file_object SET file_size = ?, content_type = ?, order_id = ?, md5 = ? "
                         + "WHERE upload_id = ? AND file_type = ? AND file_size IS NULL",
-                size, MediaType.APPLICATION_OCTET_STREAM_VALUE, orderId, uploadId, TYPE_MULTIPART);
+                size, MediaType.APPLICATION_OCTET_STREAM_VALUE, orderId, normalizedMd5, uploadId, TYPE_MULTIPART);
 
         FileObject meta = new FileObject();
         meta.setFileName(fileNameOfObjectKey(objectKey));
@@ -344,11 +363,98 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
         meta.setFileType(TYPE_MULTIPART);
         meta.setOrderId(orderId);
         meta.setUploadId(uploadId);
+        meta.setMd5(normalizedMd5);
         meta.setGmtCreate(LocalDateTime.now());
         meta.setId(jdbcTemplate.queryForObject(
                 "SELECT id FROM file_object WHERE upload_id = ? AND file_type = ? LIMIT 1",
                 Long.class, uploadId, TYPE_MULTIPART));
         return meta;
+    }
+
+    /** ============================== 秒传 / 去重 ============================== */
+
+    @Override
+    public Map<String, Object> checkInstantUpload(String md5, String fileName, Long orderId) {
+        Map<String, Object> result = new HashMap<>();
+        result.put("hit", false);
+        String normalized = normalizeMd5(md5);
+        if (normalized == null) {
+            // 指纹缺失或格式不合法：按未命中处理，调用方走正常上传，不影响功能
+            return result;
+        }
+        // 注意：这里不调用 requireMinioReady()。秒传只是上传前的"预检"，
+        // MinIO 未就绪时应当安静地返回未命中（由后续真实上传给出明确报错），
+        // 不能让预检把整个上传流程变成 500。
+        if (s3Client == null) {
+            return result;
+        }
+        FileObject source = fileObjectRepository
+                .findFirstByMd5AndFileSizeIsNotNullOrderByIdAsc(normalized)
+                .orElse(null);
+        if (source == null) {
+            return result;
+        }
+        // 库里有记录不代表物理对象还在（桶被清空/对象被删），必须回源确认，避免秒传出坏链接
+        try {
+            s3Client.headObject(HeadObjectRequest.builder()
+                    .bucket(minioProperties.getBucket())
+                    .key(source.getObjectKey())
+                    .build());
+        } catch (Exception e) {
+            log.warn("秒传命中元数据但物理对象不存在，按未命中处理: md5={} objectKey={} reason={}",
+                    normalized, source.getObjectKey(), e.getMessage());
+            return result;
+        }
+
+        String name = (fileName == null || fileName.isBlank()) ? source.getFileName() : fileName.trim();
+        FileObject meta = new FileObject();
+        meta.setFileName(name);
+        // 复用同一 objectKey：只追加一行元数据，物理文件不复制，这就是"去重"
+        meta.setObjectKey(source.getObjectKey());
+        meta.setFileSize(source.getFileSize());
+        meta.setContentType(source.getContentType());
+        meta.setMd5(normalized);
+        meta.setFileType(TYPE_INSTANT);
+        meta.setOrderId(orderId);
+        meta.setGmtCreate(LocalDateTime.now());
+        jdbcTemplate.update(
+                "INSERT INTO file_object (file_name, object_key, file_size, content_type, md5, "
+                        + "file_type, order_id, upload_id, gmt_create) VALUES (?,?,?,?,?,?,?,?,?)",
+                meta.getFileName(), meta.getObjectKey(), meta.getFileSize(), meta.getContentType(),
+                meta.getMd5(), meta.getFileType(), meta.getOrderId(), null, meta.getGmtCreate());
+        // 同一 objectKey 可能已有多行（历史秒传），取最新一行的自增主键
+        meta.setId(jdbcTemplate.queryForObject(
+                "SELECT id FROM file_object WHERE object_key = ? ORDER BY id DESC LIMIT 1",
+                Long.class, meta.getObjectKey()));
+
+        long saved = meta.getFileSize() == null ? 0 : meta.getFileSize();
+        log.info("[FILE] 秒传命中 md5={} fileId={} saved={}B objectKey={}",
+                normalized, meta.getId(), saved, meta.getObjectKey());
+        result.put("hit", true);
+        result.put("file", meta);
+        result.put("savedBytes", saved);
+        return result;
+    }
+
+    /** 指纹格式校验：只接受 32 位十六进制，避免把用户输入直接拼进查询条件 */
+    private String normalizeMd5(String md5) {
+        if (md5 == null) {
+            return null;
+        }
+        String value = md5.trim().toLowerCase();
+        return value.matches("[0-9a-f]{32}") ? value : null;
+    }
+
+    /** 计算小文件内容指纹：同一份内容必得同一 MD5，供下次秒传/去重命中 */
+    private String md5Of(MultipartFile file) {
+        try (InputStream in = file.getInputStream()) {
+            return DigestUtils.md5DigestAsHex(in);
+        } catch (Exception e) {
+            // 指纹只是加分项，计算失败不能阻断上传
+            log.warn("计算文件 MD5 失败（不影响上传）: name={} reason={}",
+                    file.getOriginalFilename(), e.getMessage());
+            return null;
+        }
     }
 
     /** ============================== 下载 ============================== */

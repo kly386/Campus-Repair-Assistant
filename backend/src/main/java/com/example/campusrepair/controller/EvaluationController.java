@@ -2,7 +2,9 @@ package com.example.campusrepair.controller;
 
 import com.example.campusrepair.dto.ApiResponse;
 import com.example.campusrepair.dto.EvaluationRequest;
+import com.example.campusrepair.entity.KnowledgeBase;
 import com.example.campusrepair.entity.OrderEvaluation;
+import com.example.campusrepair.entity.RepairOrder;
 import com.example.campusrepair.security.RequirePermission;
 import com.example.campusrepair.service.EvaluationService;
 import jakarta.validation.Valid;
@@ -17,6 +19,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /** 服务评价接口。 */
+@com.example.campusrepair.security.DecryptRequestBody
 @RestController
 @RequestMapping("/api/evaluations")
 @RequiredArgsConstructor
@@ -43,5 +46,19 @@ public class EvaluationController {
     @RequirePermission("order:read")
     public ApiResponse<List<OrderEvaluation>> myEvaluations() {
         return ApiResponse.success(evaluationService.myEvaluations());
+    }
+
+    /** 待评价工单：已完成且当前学生尚未评价。 */
+    @GetMapping("/pending")
+    @RequirePermission("order:read")
+    public ApiResponse<List<RepairOrder>> pendingOrders() {
+        return ApiResponse.success(evaluationService.pendingOrders());
+    }
+
+    /** 我的知识贡献：评价达标后回流生成的知识候选及其审核状态。 */
+    @GetMapping("/candidates")
+    @RequirePermission("order:read")
+    public ApiResponse<List<KnowledgeBase>> myKnowledgeCandidates() {
+        return ApiResponse.success(evaluationService.myKnowledgeCandidates());
     }
 }

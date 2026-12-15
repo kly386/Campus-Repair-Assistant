@@ -15,7 +15,7 @@ import { getAccessToken, getClientFingerprint } from '../auth/session';
 
 const ENDPOINT = '/api/track';
 
-/** 低于该时长的停留视为「点进来就走」，不上报，避免污染平均停留时长 */
+/** 低于该时长的停留视为「点进来就走」，低于1500ms的不上报，避免污染平均停留时长 */
 const MIN_STAY_MS = 1500;
 
 let sessionId = '';
@@ -31,12 +31,19 @@ function currentSessionId() {
   return sessionId;
 }
 
+function newEventId() {
+  return globalThis.crypto?.randomUUID?.()
+    || `e-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 /**
  * 上报一条埋点。
  * @param {string} eventType pageview / impression / click / like / favorite / share / stay
  * @param {{targetType?: string, targetId?: number|string, page?: string, durationMs?: number}} options
  * @returns {boolean} 是否已发出请求（未登录时直接忽略）
  */
+
+//  核心上报函数
 export function track(eventType, options = {}) {
   if (!eventType) {
     return false;
@@ -47,7 +54,8 @@ export function track(eventType, options = {}) {
     return false;
   }
   const body = JSON.stringify({
-    eventType,
+    eventId: newEventId(),
+    eventType,  // click/like/favorite/share/stay/pageview...
     targetType: options.targetType ?? null,
     targetId: options.targetId ?? null,
     page: options.page || location.pathname,
@@ -57,7 +65,7 @@ export function track(eventType, options = {}) {
   try {
     const request = fetch(ENDPOINT, {
       method: 'POST',
-      keepalive: true,
+      keepalive: true, // 页面关闭也能把请求发完
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
@@ -84,6 +92,8 @@ function reportStay(page, durationMs) {
  * 安装全局埋点：路由级 pageview + 页面停留时长。
  * 在 main.js 中调用一次即可，所有页面自动获得停留统计。
  */
+
+// 全局埋点
 export function installTracker(router) {
   if (installed) {
     return;

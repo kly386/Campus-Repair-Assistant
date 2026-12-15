@@ -2,18 +2,23 @@ package com.example.campusrepair.service.impl;
 
 import com.example.campusrepair.config.AuthContext;
 import com.example.campusrepair.dto.EvaluationRequest;
+import com.example.campusrepair.entity.KnowledgeBase;
 import com.example.campusrepair.entity.Notification;
 import com.example.campusrepair.entity.OrderEvaluation;
 import com.example.campusrepair.entity.RepairOrder;
 import com.example.campusrepair.enums.OrderStatus;
 import com.example.campusrepair.exception.AuthException;
 import com.example.campusrepair.exception.ErrorCode;
+import com.example.campusrepair.mq.EvaluationEventOutbox;
+import com.example.campusrepair.repository.KnowledgeBaseRepository;
 import com.example.campusrepair.repository.NotificationRepository;
 import com.example.campusrepair.repository.OrderEvaluationRepository;
 import com.example.campusrepair.repository.RepairOrderRepository;
 import com.example.campusrepair.service.EvaluationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -38,9 +43,23 @@ public class EvaluationServiceImpl implements EvaluationService {
     private static final String ROLE_STUDENT = "STUDENT";
     private static final String NOTIFICATION_TYPE = "EVALUATION";
 
+    /** 知识回流候选的门槛：评分达到该值且维修结论非空时才生成候选。 */
+    private static final int KNOWLEDGE_FEEDBACK_MIN_SCORE = 4;
+
     private final RepairOrderRepository repairOrderRepository;
     private final OrderEvaluationRepository evaluationRepository;
     private final NotificationRepository notificationRepository;
+    private final KnowledgeBaseRepository knowledgeBaseRepository;
+
+    /**
+     * 可选注入：单元测试直接 new 时保持 null / false，走同步分支；
+     * Spring 运行时由配置开启 Kafka 事件链路。
+     */
+    @Autowired(required = false)
+    private EvaluationEventOutbox evaluationEventOutbox;
+
+    @Value("${app.mq.evaluation.enabled:false}")
+    private boolean evaluationMqEnabled;
 
     @Override
     @Transactional
@@ -77,7 +96,17 @@ public class EvaluationServiceImpl implements EvaluationService {
         evaluation.setGmtModified(now);
         OrderEvaluation saved = evaluationRepository.save(evaluation);
 
-        notifyWorker(order, saved, now);
+        boolean queued = false;
+        if (evaluationMqEnabled && evaluationEventOutbox != null && evaluationEventOutbox.isAvailable()) {
+            queued = evaluationEventOutbox.enqueue(order, saved, now);
+        }
+        if (queued) {
+            log.info("工单 {} 评价事件已入 Outbox，等待 Kafka 异步通知/知识回流", order.getId());
+        } else {
+            // Kafka MQ 未开启或 Outbox 不可用时保持原有同步行为，避免影响既有功能
+            notifyWorker(order, saved, now);
+            createKnowledgeCandidate(order, saved, now);
+        }
         log.info("工单 {} 收到评价，score={}, studentId={}", order.getId(), saved.getScore(), userId);
         return saved;
     }
@@ -97,6 +126,84 @@ public class EvaluationServiceImpl implements EvaluationService {
     public List<OrderEvaluation> myEvaluations() {
         Long userId = requireUserId();
         return evaluationRepository.findByStudentIdOrderByGmtCreateDescIdDesc(userId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<RepairOrder> pendingOrders() {
+        Long userId = requireUserId();
+        return repairOrderRepository.findByStudentIdAndIsDeletedFalseOrderByGmtCreateDesc(userId).stream()
+                .filter(order -> OrderStatus.COMPLETED.name().equals(order.getStatus()))
+                .filter(order -> !evaluationRepository.existsByOrderId(order.getId()))
+                .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<KnowledgeBase> myKnowledgeCandidates() {
+        Long userId = requireUserId();
+        return knowledgeBaseRepository.findOrderCandidatesByStudent(userId);
+    }
+
+    /**
+     * 评价达标后生成「知识候选」，只写 review_status=PENDING 的候选，不直接进入知识库。
+     *
+     * <p>规则与文档一致：评分 ≥ 4 且维修结论非空才回流；同一工单最多生成一条候选。
+     * 审核（PENDING → APPROVED）由管理端知识审核页负责，本方法不做任何自动通过。</p>
+     */
+    private void createKnowledgeCandidate(RepairOrder order, OrderEvaluation evaluation, LocalDateTime now) {
+        if (evaluation.getScore() == null || evaluation.getScore() < KNOWLEDGE_FEEDBACK_MIN_SCORE) {
+            return;
+        }
+        if (!StringUtils.hasText(order.getResult())) {
+            return;
+        }
+        try {
+            if (knowledgeBaseRepository.existsBySourceOrderId(order.getId())) {
+                return;
+            }
+            KnowledgeBase candidate = new KnowledgeBase();
+            candidate.setTitle(truncate(resolveTitle(order), 100));
+            candidate.setKeyword(truncate(resolveKeyword(order), 100));
+            candidate.setQuestion(truncate(resolveQuestion(order), 255));
+            candidate.setAnswer(order.getResult().trim());
+            candidate.setCategoryId(order.getCategoryId());
+            candidate.setSource("ORDER");
+            candidate.setSourceOrderId(order.getId());
+            candidate.setHelpful(0);
+            candidate.setReviewStatus("PENDING");
+            candidate.setIsDeleted(false);
+            candidate.setContentVersion(1);
+            candidate.setIndexStatus("PENDING");
+            candidate.setGmtCreate(now);
+            candidate.setGmtModified(now);
+            KnowledgeBase saved = knowledgeBaseRepository.save(candidate);
+            log.info("工单 {} 评价达标，生成知识候选 id={}，等待管理端审核", order.getId(), saved.getId());
+        } catch (Exception e) {
+            // 知识回流属于评价的旁路增强，失败不能影响评价本身
+            log.warn("工单 {} 生成知识候选失败（不影响评价）: {}", order.getId(), e.getMessage());
+        }
+    }
+
+    private String resolveTitle(RepairOrder order) {
+        if (StringUtils.hasText(order.getTitle())) {
+            return order.getTitle().trim();
+        }
+        return "工单 " + (StringUtils.hasText(order.getOrderNo()) ? order.getOrderNo() : order.getId()) + " 维修经验";
+    }
+
+    private String resolveKeyword(RepairOrder order) {
+        if (StringUtils.hasText(order.getTitle())) {
+            return order.getTitle().trim();
+        }
+        return "历史工单维修经验";
+    }
+
+    private String resolveQuestion(RepairOrder order) {
+        if (StringUtils.hasText(order.getDescription())) {
+            return order.getDescription().trim();
+        }
+        return resolveTitle(order);
     }
 
     private void notifyWorker(RepairOrder order, OrderEvaluation evaluation, LocalDateTime now) {

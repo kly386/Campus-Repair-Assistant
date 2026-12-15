@@ -31,11 +31,27 @@ export function uploadChunk(uploadId, index, chunk, onProgress) {
   }).then((r) => r.data);
 }
 
-/** 大文件分片第三步：合并 */
-export function completeMultipart(uploadId, orderId) {
+/** 大文件分片第三步：合并（md5 可选，回传后供下次秒传命中） */
+export function completeMultipart(uploadId, orderId, md5) {
+  const params = {};
+  if (orderId !== null) params.orderId = orderId;
+  if (md5) params.md5 = md5;
   return http
-    .post(`/files/multipart/${uploadId}/complete`, null, {
-      params: orderId === null ? {} : { orderId }
+    .post(`/files/multipart/${uploadId}/complete`, null, { params })
+    .then((r) => r.data);
+}
+
+/**
+ * 秒传检测：上传前用内容指纹询问服务端是否已有同一份文件
+ * @param {string} md5 32 位十六进制 MD5
+ * @param {string} fileName 文件名
+ * @param {number|null} orderId 关联工单
+ * @returns {Promise<{hit: boolean, file?: object, savedBytes?: number}>}
+ */
+export function checkInstant(md5, fileName, orderId) {
+  return http
+    .post('/files/instant/check', null, {
+      params: { md5, fileName, ...(orderId === null ? {} : { orderId }) }
     })
     .then((r) => r.data);
 }

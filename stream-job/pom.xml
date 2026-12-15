@@ -35,6 +35,12 @@
             <artifactId>flink-connector-kafka</artifactId>
             <version>${kafka.connector.version}</version>
         </dependency>
+        <!-- Kafka source 运行期需要；若不显式声明，shade 后可能缺失 RecordEmitter 等类 -->
+        <dependency>
+            <groupId>org.apache.flink</groupId>
+            <artifactId>flink-connector-base</artifactId>
+            <version>${flink.version}</version>
+        </dependency>
 
         <!-- JSON 解析 -->
         <dependency>
@@ -56,6 +62,14 @@
             <artifactId>slf4j-simple</artifactId>
             <version>1.7.36</version>
         </dependency>
+
+        <!-- 单元测试 / AI 测试（TestSpark 生成后人工验证） -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>5.10.2</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
@@ -67,6 +81,12 @@
                 <configuration>
                     <encoding>UTF-8</encoding>
                 </configuration>
+            </plugin>
+            <!-- 打可执行 fat jar：mvn package 后 java -jar target/stream-job-*.jar -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.2.5</version>
             </plugin>
             <!-- 打可执行 fat jar：mvn package 后 java -jar target/stream-job-*.jar -->
             <plugin>

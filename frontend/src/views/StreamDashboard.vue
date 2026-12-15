@@ -130,7 +130,7 @@ async function load() {
   try {
     const resp = await getStreamOverview();
     const data = resp.data || {};
-    available.value = Boolean(data.available);
+    available.value = Boolean(data.available);    //显示运行中还是未启动
     summary.value = data.summary || {};
     alerts.value = data.alerts || [];
     refreshTime.value = data.updatedAt || new Date().toLocaleTimeString();
@@ -219,7 +219,7 @@ let timer;
 function startTimer() {
   stopTimer();
   if (autoRefresh.value) {
-    timer = setInterval(load, 5000);
+    timer = setInterval(load, 5000);   //每5s刷新一次
   }
 }
 

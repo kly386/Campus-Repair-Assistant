@@ -4,6 +4,7 @@ import com.example.campusrepair.dto.TrackEventRequest;
 import com.example.campusrepair.dto.UserProfileView;
 import com.example.campusrepair.entity.TrackEvent;
 import com.example.campusrepair.entity.UserProfile;
+import com.example.campusrepair.mq.StreamEventPublisher;
 import com.example.campusrepair.repository.TrackEventRepository;
 import com.example.campusrepair.repository.UserProfileRepository;
 import com.example.campusrepair.service.TrackService;
@@ -60,6 +61,8 @@ public class TrackServiceImpl implements TrackService {
 
     private final UserProfileRepository userProfileRepository;
 
+    private final StreamEventPublisher streamEventPublisher;
+
     /** 实时特征累加器：userId -> 累加器；ConcurrentHashMap 保证并发上报安全 */
     private final ConcurrentHashMap<Long, FeatureAcc> cache = new ConcurrentHashMap<>();
 
@@ -93,7 +96,12 @@ public class TrackServiceImpl implements TrackService {
         }
 
         int duration = normalizeDuration(type, request.getDurationMs());
+        String eventId = trimToNull(request.getEventId());
+        if (eventId == null) {
+            eventId = java.util.UUID.randomUUID().toString();
+        }
 
+        // （1）组装一条埋点明细（eventTime 用服务端时间，防篡改）
         TrackEvent event = new TrackEvent();
         event.setUserId(userId);
         event.setEventType(type);
@@ -104,12 +112,17 @@ public class TrackServiceImpl implements TrackService {
         event.setSessionId(trimToNull(request.getSessionId()));
         event.setEventTime(LocalDateTime.now());
 
+        //（2） 明细写进 track_event表
         try {
             trackEventRepository.save(event);
         } catch (Exception e) {
             // 明细落库失败不能影响前端页面，内存特征照常累加
             log.warn("[TRACK] 埋点入库失败 user={} type={} reason={}", userId, type, e.getMessage());
         }
+
+        // ！！！旁路：把埋点发给 Kafka，交给 Flink 实时聚合画像（未开启 STREAM_ENABLED 时为空转）
+        streamEventPublisher.publishTrack(userId, eventId, type, event.getTargetType(), event.getTargetId(),
+                event.getPage(), event.getDurationMs(), event.getSessionId());
 
         FeatureAcc acc = cache.computeIfAbsent(userId, key -> new FeatureAcc());
         acc.total.incrementAndGet();

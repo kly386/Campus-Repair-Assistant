@@ -8,7 +8,9 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * 滚动窗口聚合：一次遍历同时产出 TOTAL / BUILDING / CATEGORY / STATUS 四类统计行。
+ * 滚动窗口聚合：一次遍历同时产出 TOTAL / BUILDING / CATEGORY / STATUS 四类统计行
+ * 伙计甲 数维修单子
+ * 每 10 秒被叫一次，把这段时间内的所有事件数一遍。。
  */
 public class StatWindowFunction extends ProcessAllWindowFunction<OrderEvent, StatRow, TimeWindow> {
 

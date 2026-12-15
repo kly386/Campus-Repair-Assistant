@@ -12,6 +12,9 @@
 - 评分范围 `1~5`，评价内容可空，最大 `500` 字符。
 - 提交成功后向该工单的维修师傅写入一条 `EVALUATION` 站内通知；无师傅的工单不发送。
 - 评价查询仅工单参与方（学生、师傅）或管理员可见，越权返回 `403 EVALUATION_ACCESS_DENIED`。
+- **知识回流**：评分 `>= 4` 且工单维修结论（`repair_order.result`）非空时，系统自动生成一条知识候选
+  （`knowledge_base.source=ORDER`、`reviewStatus=PENDING`、`indexStatus=PENDING`），同一工单只生成一次。
+  候选只进入管理员的「知识审核」队列，**审核通过后才会入库/建索引**；普通学生无需也不会直接写入知识库。
 
 ## 2. 提交评价
 
@@ -76,8 +79,24 @@
 
 - 返回当前登录学生提交的评价，按评价时间倒序。
 
-## 5. 数据库影响
+## 5. 待评价工单
+
+`GET /api/evaluations/pending`
+
+- 返回当前学生名下的 `COMPLETED` 工单中尚未评价的记录，按创建时间倒序。
+- 返回体 `data` 为 `RepairOrder` 列表（含 `id/orderNo/title/result/finishTime` 等），供前端「服务评价」页直接展示。
+
+## 6. 我的知识贡献
+
+`GET /api/evaluations/candidates`
+
+- 返回由本人已评价工单回流生成的 `knowledge_base` 候选，按生成时间倒序。
+- 关键字段：`title`、`question`、`answer`、`sourceOrderId`、`reviewStatus`（`PENDING/APPROVED/REJECTED/OFFLINE`）。
+- 该接口只读；审核与入库由知识审核模块完成。
+
+## 7. 数据库影响
 
 - `order_evaluation`：保存评价记录，`uk_order_id` 唯一键保证一单一评。
 - `permission` 新增 `order:evaluate`，仅 `STUDENT` 角色默认授权；管理员通过 `*:*` 超级权限访问。
 - `notification`：评价成功后为维修师傅写入 `type=EVALUATION` 的站内通知。
+- `knowledge_base`：评分达标时写入 `source=ORDER` 的知识候选（`existsBySourceOrderId` 去重）。

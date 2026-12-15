@@ -18,6 +18,7 @@ import java.util.Map;
  * @Date 2026-11-30
  * @Version 1.0
  */
+//提供接口给前端调用
 @RestController
 @RequestMapping("/api/stream")
 @RequiredArgsConstructor

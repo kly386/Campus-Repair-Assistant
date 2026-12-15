@@ -82,8 +82,9 @@ import { computed, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import {
   batchUpload, initMultipart, uploadChunk, completeMultipart,
-  listByOrder, getSignedUrl, downloadZip
+  listByOrder, getSignedUrl, downloadZip, checkInstant
 } from '../api/files';
+import { fileMd5 } from '../utils/md5';
 
 const CHUNK_SIZE = 5 * 1024 * 1024; // 5MB
 
@@ -100,9 +101,28 @@ function onSmallPick(e) {
 async function doBatchUpload() {
   smallUploading.value = true;
   try {
-    // 一次 HTTP 请求把 N 个文件全部带上，后端单条多行 INSERT 落库
-    const saved = await batchUpload(smallFiles.value, orderId.value || null);
-    ElMessage.success(`批量上传成功，共 ${saved.length} 个文件，元数据已批量落库`);
+    // 上传前先算指纹并问服务端：命中的文件零字节秒传，只把未命中的交给批量上传
+    const pending = [];
+    let instantCount = 0;
+    let savedBytes = 0;
+    for (const file of smallFiles.value) {
+      const md5 = await fileMd5(file);
+      const hit = await checkInstant(md5, file.name, orderId.value || null);
+      if (hit.hit) {
+        instantCount += 1;
+        savedBytes += Number(hit.savedBytes || 0);
+      } else {
+        pending.push(file);
+      }
+    }
+    if (pending.length) {
+      // 一次 HTTP 请求把剩余文件全部带上，后端单条多行 INSERT 落库
+      const saved = await batchUpload(pending, orderId.value || null);
+      ElMessage.success(`批量上传成功，共 ${saved.length} 个文件，元数据已批量落库`);
+    }
+    if (instantCount) {
+      ElMessage.success(`⚡ ${instantCount} 个文件秒传成功，节省 ${formatSize(savedBytes)}`);
+    }
     smallFiles.value = [];
     if (smallInput.value) smallInput.value.value = '';
   } catch (e) {
@@ -123,6 +143,8 @@ let bigPaused = false;            // 暂停标志：在分片间生效（分片�
 // 二者只要在进程内存活，重启上传即可从断点继续，已传分片全部跳过。
 const bigUploadId = ref(null);
 const bigNextIndex = ref(1);
+// 整文件指纹：首次上传前算一次，秒传检测与合并回传复用，断点续传时不必重算
+const bigMd5 = ref(null);
 
 const chunkCount = computed(() =>
   bigFile.value ? Math.ceil(bigFile.value.size / CHUNK_SIZE) : 0);
@@ -134,6 +156,7 @@ function onBigPick(e) {
   bigChunkIndex.value = 0;
   bigUploadId.value = null; // 换了文件 → 旧断点作废，从头开始
   bigNextIndex.value = 1;
+  bigMd5.value = null; // 换了文件 → 指纹重算
 }
 
 function pauseBigUpload() {
@@ -149,6 +172,18 @@ async function doChunkUpload() {
   try {
     // 无 uploadId 说明是首次上传 → init；有 uploadId 说明是断点续传 → 跳过 init 直接传剩余分片
     if (!bigUploadId.value) {
+      if (!bigMd5.value) {
+        ElMessage.info('正在计算文件指纹，用于秒传检测…');
+        bigMd5.value = await fileMd5(file);
+        const hit = await checkInstant(bigMd5.value, file.name, bigOrderId.value || null);
+        if (hit.hit) {
+          ElMessage.success(`⚡ 秒传成功：服务器已存在该文件，节省 ${formatSize(hit.savedBytes || 0)}`);
+          bigFile.value = null;
+          bigMd5.value = null;
+          if (bigInput.value) bigInput.value.value = '';
+          return;
+        }
+      }
       const { uploadId } = await initMultipart(file.name, bigOrderId.value || null);
       bigUploadId.value = uploadId;
       bigNextIndex.value = 1;
@@ -167,11 +202,12 @@ async function doChunkUpload() {
       await uploadChunk(bigUploadId.value, i, blob);
       bigNextIndex.value = i + 1;
     }
-    await completeMultipart(bigUploadId.value, bigOrderId.value || null);
+    await completeMultipart(bigUploadId.value, bigOrderId.value || null, bigMd5.value);
     ElMessage.success(`分片上传完成，共 ${total} 片，已通知 MinIO 合并`);
     bigFile.value = null;
     bigUploadId.value = null;
     bigNextIndex.value = 1;
+    bigMd5.value = null;
     if (bigInput.value) bigInput.value.value = '';
   } catch (e) {
     ElMessage.error('分片上传失败：' + errText(e) + '（已传分片保留在 MinIO，修复网络可点继续上传）');

@@ -26,6 +26,7 @@ import java.util.List;
  *
  * @Author 开璐瑶
  */
+@com.example.campusrepair.security.DecryptRequestBody
 @RestController
 @RequestMapping("/api/admin/users")
 @RequiredArgsConstructor

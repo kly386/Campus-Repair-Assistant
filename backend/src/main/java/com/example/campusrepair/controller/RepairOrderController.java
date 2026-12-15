@@ -34,6 +34,7 @@ import java.util.List;
  * @Date 2026-09-22
  * @Version 1.1
  */
+@com.example.campusrepair.security.DecryptRequestBody
 @RestController
 @RequestMapping("/api/orders")
 @RequiredArgsConstructor

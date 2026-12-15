@@ -55,9 +55,11 @@ public class RepairOrder {
     @Column(name = "room")
     private String room;
 
+    @Convert(converter = com.example.campusrepair.security.AesStringAttributeConverter.class)
     @Column(name = "contact_phone")
     private String contactPhone;
 
+    @Convert(converter = com.example.campusrepair.security.AesStringAttributeConverter.class)
     @Column(name = "backup_phone")
     private String backupPhone;
 

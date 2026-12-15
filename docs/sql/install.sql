@@ -492,6 +492,127 @@ WHERE r.`code` = 'STUDENT'
   );
 
 -- ------------------------------------------------------------
+-- [05.1] evaluation-center-menu.sql（服务评价 / 消息中心菜单与授权）
+-- ------------------------------------------------------------
+INSERT INTO `permission`
+(`code`, `name`, `type`, `parent_id`, `route_path`, `component`, `icon`, `sort_no`, `is_deleted`, `gmt_create`, `gmt_modified`)
+VALUES ('menu:evaluation', '服务评价', 'MENU', NULL, '/evaluations', 'Evaluations', 'Star', 10, 0, NOW(), NOW())
+ON DUPLICATE KEY UPDATE
+    `name` = VALUES(`name`),
+    `route_path` = VALUES(`route_path`),
+    `component` = VALUES(`component`),
+    `icon` = VALUES(`icon`),
+    `sort_no` = VALUES(`sort_no`),
+    `is_deleted` = 0;
+
+SET @eval_menu_id = (SELECT `id` FROM `permission` WHERE `code` = 'menu:evaluation' AND `type` = 'MENU' LIMIT 1);
+
+INSERT INTO `role_permission` (`role_id`, `permission_id`, `gmt_create`)
+SELECT r.`id`, @eval_menu_id, NOW()
+FROM `role` r
+WHERE r.`is_deleted` = 0
+  AND r.`code` IN ('STUDENT', 'ADMIN')
+  AND NOT EXISTS (
+      SELECT 1 FROM `role_permission` rp
+      WHERE rp.`role_id` = r.`id` AND rp.`permission_id` = @eval_menu_id
+  );
+
+INSERT INTO `permission`
+(`code`, `name`, `type`, `parent_id`, `route_path`, `component`, `icon`, `sort_no`, `is_deleted`, `gmt_create`, `gmt_modified`)
+VALUES ('menu:notifications', '消息中心', 'MENU', NULL, '/notifications', 'Notifications', 'Bell', 11, 0, NOW(), NOW())
+ON DUPLICATE KEY UPDATE
+    `name` = VALUES(`name`),
+    `route_path` = VALUES(`route_path`),
+    `component` = VALUES(`component`),
+    `icon` = VALUES(`icon`),
+    `sort_no` = VALUES(`sort_no`),
+    `is_deleted` = 0;
+
+SET @notice_menu_id = (SELECT `id` FROM `permission` WHERE `code` = 'menu:notifications' AND `type` = 'MENU' LIMIT 1);
+
+INSERT INTO `role_permission` (`role_id`, `permission_id`, `gmt_create`)
+SELECT r.`id`, @notice_menu_id, NOW()
+FROM `role` r
+WHERE r.`is_deleted` = 0
+  AND NOT EXISTS (
+      SELECT 1 FROM `role_permission` rp
+      WHERE rp.`role_id` = r.`id` AND rp.`permission_id` = @notice_menu_id
+  );
+
+-- ------------------------------------------------------------
+-- [05.2] evaluation-event-mq.sql（评价事件 Kafka Outbox + 幂等日志）
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS `mq_outbox` (
+    `id`            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `message_id`    VARCHAR(64)  NOT NULL COMMENT '稳定消息ID(消费幂等键)',
+    `topic`         VARCHAR(100) NOT NULL COMMENT '目标Kafka topic',
+    `message_key`   VARCHAR(100) NOT NULL COMMENT '分区键(评价事件=orderId)',
+    `payload`       LONGTEXT     NOT NULL COMMENT '事件JSON',
+    `status`        VARCHAR(20)  NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING/SENT/FAILED',
+    `retry_count`   INT          NOT NULL DEFAULT 0 COMMENT '已重试次数',
+    `next_retry_at` DATETIME     DEFAULT NULL COMMENT '下次重试时间',
+    `last_error`    VARCHAR(500) DEFAULT NULL COMMENT '最近一次失败原因',
+    `gmt_create`    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `gmt_modified`  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_mq_outbox_message` (`message_id`),
+    KEY `idx_mq_outbox_status_retry` (`status`, `next_retry_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='本地消息表(Outbox)';
+
+CREATE TABLE IF NOT EXISTS `mq_consume_log` (
+    `id`         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `message_id` VARCHAR(64)  NOT NULL COMMENT '消息ID',
+    `topic`      VARCHAR(100) DEFAULT NULL COMMENT '来源topic',
+    `status`     VARCHAR(20)  NOT NULL DEFAULT 'DONE' COMMENT '处理状态',
+    `gmt_create` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_mq_consume_message` (`message_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='消费幂等去重日志';
+
+-- ------------------------------------------------------------
+-- [05.3] security-encryption-patch.sql（数据库敏感字段加密列宽 + 盲索引列）
+-- ------------------------------------------------------------
+ALTER TABLE `user`
+    MODIFY COLUMN `real_name` VARCHAR(255) NOT NULL COMMENT '姓名（开启DB_CRYPTO_KEY后为AES-GCM密文）',
+    MODIFY COLUMN `phone` VARCHAR(255) DEFAULT NULL COMMENT '手机号（可加密）',
+    MODIFY COLUMN `email` VARCHAR(255) DEFAULT NULL COMMENT '邮箱（可加密）',
+    MODIFY COLUMN `wx_openid` VARCHAR(255) DEFAULT NULL COMMENT '微信openid（可加密）';
+
+ALTER TABLE `repair_order`
+    MODIFY COLUMN `contact_phone` VARCHAR(255) DEFAULT NULL COMMENT '联系电话（开启DB_CRYPTO_KEY后为AES-GCM密文）',
+    MODIFY COLUMN `backup_phone` VARCHAR(255) DEFAULT NULL COMMENT '备用电话（开启DB_CRYPTO_KEY后为AES-GCM密文）';
+
+SET @sql = (SELECT IF(COUNT(*)=0, 'ALTER TABLE `user` ADD COLUMN `phone_hash` VARCHAR(64) DEFAULT NULL', 'SELECT 1')
+            FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='user' AND COLUMN_NAME='phone_hash');
+PREPARE s FROM @sql; EXECUTE s; DEALLOCATE PREPARE s;
+
+SET @sql = (SELECT IF(COUNT(*)=0, 'ALTER TABLE `user` ADD COLUMN `email_hash` VARCHAR(64) DEFAULT NULL', 'SELECT 1')
+            FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='user' AND COLUMN_NAME='email_hash');
+PREPARE s FROM @sql; EXECUTE s; DEALLOCATE PREPARE s;
+
+SET @sql = (SELECT IF(COUNT(*)=0, 'ALTER TABLE `user` ADD COLUMN `wx_hash` VARCHAR(64) DEFAULT NULL', 'SELECT 1')
+            FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='user' AND COLUMN_NAME='wx_hash');
+PREPARE s FROM @sql; EXECUTE s; DEALLOCATE PREPARE s;
+
+SET @sql = (SELECT IF(COUNT(*)=0, 'ALTER TABLE `user` ADD KEY `idx_user_phone_hash` (`phone_hash`)', 'SELECT 1')
+            FROM information_schema.STATISTICS
+            WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='user' AND INDEX_NAME='idx_user_phone_hash');
+PREPARE s FROM @sql; EXECUTE s; DEALLOCATE PREPARE s;
+
+SET @sql = (SELECT IF(COUNT(*)=0, 'ALTER TABLE `user` ADD KEY `idx_user_email_hash` (`email_hash`)', 'SELECT 1')
+            FROM information_schema.STATISTICS
+            WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='user' AND INDEX_NAME='idx_user_email_hash');
+PREPARE s FROM @sql; EXECUTE s; DEALLOCATE PREPARE s;
+
+SET @sql = (SELECT IF(COUNT(*)=0, 'ALTER TABLE `user` ADD KEY `idx_user_wx_hash` (`wx_hash`)', 'SELECT 1')
+            FROM information_schema.STATISTICS
+            WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='user' AND INDEX_NAME='idx_user_wx_hash');
+PREPARE s FROM @sql; EXECUTE s; DEALLOCATE PREPARE s;
+
+-- ------------------------------------------------------------
 -- [06] knowledge-full-seed.sql（全量统一种子）
 -- ------------------------------------------------------------
 -- 校园快修助手：全量知识库统一种子（三表清空后写入约 200 条）
