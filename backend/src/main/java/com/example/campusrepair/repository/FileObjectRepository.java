@@ -42,4 +42,14 @@ public interface FileObjectRepository extends JpaRepository<FileObject, Long> {
      * @return 最早一条命中记录
      */
     Optional<FileObject> findFirstByMd5AndFileSizeIsNotNullOrderByIdAsc(String md5);
+
+    /**
+     * 统计除指定记录外，还有多少条元数据引用同一个物理对象（删除前的引用检查）。
+     * 秒传/去重会让多条记录共享一个 objectKey，只有引用归零才能删物理文件。
+     *
+     * @param objectKey 对象键
+     * @param id        本次要删除的记录 ID（排除自身）
+     * @return 其他引用条数
+     */
+    long countByObjectKeyAndIdNot(String objectKey, Long id);
 }

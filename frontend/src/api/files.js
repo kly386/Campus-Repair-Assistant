@@ -66,6 +66,16 @@ export function getSignedUrl(fileId) {
   return http.get(`/files/${fileId}/url`).then((r) => r.data);
 }
 
+/**
+ * 删除附件。
+ * 方案二：复用 file:upload 权限（能上传即可删），后端仍校验只能删自己工单的文件；
+ * 秒传共享 objectKey 的物理文件要等"无人引用"时才真正删除。
+ * @param {number} fileId 文件记录 ID
+ */
+export function deleteFile(fileId) {
+  return http.delete(`/files/${fileId}`).then((r) => r.data);
+}
+
 /** 批量下载 ZIP（浏览器直接流式下载） */
 export function downloadZip(ids) {
   return http.get('/files/zip', { params: { ids: ids.join(',') }, responseType: 'blob' })
