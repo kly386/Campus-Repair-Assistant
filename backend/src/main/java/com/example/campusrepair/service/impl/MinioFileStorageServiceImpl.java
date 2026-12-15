@@ -2,12 +2,9 @@ package com.example.campusrepair.service.impl;
 
 import com.example.campusrepair.config.MinioProperties;
 import com.example.campusrepair.datasource.Slave;
-import com.example.campusrepair.exception.ErrorCode;
 import com.example.campusrepair.entity.FileObject;
-import com.example.campusrepair.exception.AuthException;
 import com.example.campusrepair.repository.FileObjectRepository;
-import com.example.campusrepair.repository.RepairOrderRepository;
-import com.example.campusrepair.config.AuthContext;
+import com.example.campusrepair.security.FileAccessGuard;
 import com.example.campusrepair.service.FileStorageService;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
@@ -85,7 +82,7 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
     private final MinioProperties minioProperties;
     private final FileObjectRepository fileObjectRepository;
     private final JdbcTemplate jdbcTemplate;
-    private final RepairOrderRepository repairOrderRepository;
+    private final FileAccessGuard fileAccessGuard;
 
     /** 客户端可选注入：容器未运行/配置缺失时为 null，接口层给出明确提示而不是启动失败 */
     @Autowired(required = false)
@@ -103,11 +100,11 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
     public MinioFileStorageServiceImpl(MinioProperties minioProperties,
                                        FileObjectRepository fileObjectRepository,
                                        JdbcTemplate jdbcTemplate,
-                                       RepairOrderRepository repairOrderRepository) {
+                                       FileAccessGuard fileAccessGuard) {
         this.minioProperties = minioProperties;
         this.fileObjectRepository = fileObjectRepository;
         this.jdbcTemplate = jdbcTemplate;
-        this.repairOrderRepository = repairOrderRepository;
+        this.fileAccessGuard = fileAccessGuard;
     }
 
     /** ============================== 小文件：批量上传 ============================== */
@@ -464,7 +461,7 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
         requireMinioReady();
         FileObject meta = fileObjectRepository.findById(fileId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "文件不存在: " + fileId));
-        assertFileReadable(meta);
+        fileAccessGuard.assertFileReadable(meta);
         long expireSec = Math.max(60, expireSeconds());
         try {
             String url = s3Presigner.presignGetObject(GetObjectPresignRequest.builder()
@@ -488,7 +485,7 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
     @Override
     @Slave // 文件列表查询走从库
     public List<FileObject> listByOrder(Long orderId) {
-        assertOrderReadable(orderId);
+        fileAccessGuard.assertOrderReadable(orderId);
         return fileObjectRepository.findByOrderId(orderId);
     }
 
@@ -500,7 +497,7 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "没有可下载的文件");
         }
         for (FileObject meta : metas) {
-            assertFileReadable(meta);
+            fileAccessGuard.assertFileReadable(meta);
         }
         // 简单配额保护：避免超大批量打包占用过多带宽/内存
         final int maxFiles = 50;
@@ -620,22 +617,6 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
     private String fileNameOfObjectKey(String objectKey) {
         int idx = objectKey.lastIndexOf('/');
         return idx < 0 ? objectKey : objectKey.substring(idx + 1);
-    }
-    private void assertOrderReadable(Long orderId) {
-        if (orderId == null) return;
-        var roles = AuthContext.roles();
-        if (roles.contains("ADMIN") || roles.contains("MAINTAINER")) return;
-        if (roles.contains("STUDENT")) {
-            var order = repairOrderRepository.findById(orderId).orElse(null);
-            if (order == null || !AuthContext.userId().equals(order.getStudentId())) {
-                throw AuthException.forbidden("无权访问该工单文件", ErrorCode.ORDER_ACCESS_DENIED, "ORDER");
-            }
-        }
-    }
-
-    private void assertFileReadable(FileObject meta) {
-        if (meta == null) return;
-        assertOrderReadable(meta.getOrderId());
     }
 
 }
