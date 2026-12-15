@@ -8,13 +8,15 @@
         <el-card header="小文件批量上传（一次请求提交 N 个）">
           <el-form label-width="80px">
             <el-form-item label="工单ID">
-              <el-input-number v-model="orderId" :min="0" controls-position="right" />
+              <el-input-number v-model="orderId" :min="1" controls-position="right" />
+              <span v-if="!orderId" style="margin-left: 8px; color: #e6a23c; font-size: 12px">必填</span>
             </el-form-item>
             <el-form-item label="选择文件">
               <input ref="smallInput" type="file" multiple @change="onSmallPick" />
             </el-form-item>
             <el-form-item>
-              <el-button v-permission="'file:upload'" type="primary" :loading="smallUploading" :disabled="smallFiles.length === 0"
+              <el-button v-permission="'file:upload'" type="primary" :loading="smallUploading"
+                         :disabled="smallFiles.length === 0 || !orderId"
                          @click="doBatchUpload">
                 批量上传 {{ smallFiles.length }} 个（一次请求）
               </el-button>
@@ -25,13 +27,15 @@
         <el-card header="大文件分片上传（每片 5MB，逐片上传后台转发 MinIO）" style="margin-top: 16px">
           <el-form label-width="80px">
             <el-form-item label="工单ID">
-              <el-input-number v-model="bigOrderId" :min="0" controls-position="right" />
+              <el-input-number v-model="bigOrderId" :min="1" controls-position="right" />
+              <span v-if="!bigOrderId" style="margin-left: 8px; color: #e6a23c; font-size: 12px">必填</span>
             </el-form-item>
             <el-form-item label="选择文件">
               <input ref="bigInput" type="file" @change="onBigPick" />
             </el-form-item>
             <el-form-item>
-              <el-button v-permission="'file:upload'" type="primary" :loading="bigUploading" :disabled="!bigFile"
+              <el-button v-permission="'file:upload'" type="primary" :loading="bigUploading"
+                         :disabled="!bigFile || !bigOrderId"
                          @click="doChunkUpload">
                 {{ bigUploadId ? `继续上传（从第 ${bigNextIndex} 片，共 ${chunkCount} 片）` : `分片上传（${chunkCount} 片）` }}
               </el-button>
@@ -49,10 +53,10 @@
         <el-card header="工单附件（列表查询走 @Slave 从库）">
           <el-form inline>
             <el-form-item label="工单ID">
-              <el-input-number v-model="listOrderId" :min="0" controls-position="right" />
+              <el-input-number v-model="listOrderId" :min="1" controls-position="right" />
             </el-form-item>
             <el-form-item>
-              <el-button @click="loadList">查询</el-button>
+              <el-button :disabled="!listOrderId" @click="loadList">查询</el-button>
               <el-button v-permission="'file:read'" type="success" :disabled="list.length === 0" @click="onZip">
                 打包 ZIP 下载（{{ list.length }} 个）
               </el-button>
