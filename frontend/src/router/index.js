@@ -81,7 +81,15 @@ router.beforeEach(async (to) => {
 
   if (to.path === '/') {return firstAccessiblePath() || '/403';}
   if (to.path === '/403') {return true;}
-  if (to.matched.length === 0) {return firstAccessiblePath() || '/403';}
+  if (to.name === 'NotFound' || to.matched.length === 0) {
+    resetDynamicRoutes(router);
+    installDynamicRoutes(router);
+    const resolved = router.resolve(to.fullPath);
+    if (resolved.matched.length > 0 && resolved.name !== 'NotFound') {
+      return to.fullPath;
+    }
+    return firstAccessiblePath() || '/403';
+  }
   if (to.meta.permission && !hasPermission(to.meta.permission)) {return '/403';}
   return true;
 });

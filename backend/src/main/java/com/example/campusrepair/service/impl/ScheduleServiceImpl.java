@@ -38,13 +38,15 @@ public class ScheduleServiceImpl implements ScheduleService {
     private static final Set<String> SLOTS = Set.of("MORNING", "AFTERNOON", "EVENING");
     private static final Set<String> STATUSES = Set.of("FREE", "BUSY", "REST");
 
-    /** 故障类别展示名，与 init.sql / 前端 Repair.vue 的类别顺序保持一致 */
-    private static final Map<Long, String> CATEGORY_NAMES = Map.of(
-            1L, "水电维修",
-            2L, "网络故障",
-            3L, "门窗家具",
-            4L, "宿舍电器",
-            5L, "报修咨询");
+        /** Category names (keep aligned with repair_category; fallback to ??#ID). */
+    private static final Map<Long, String> CATEGORY_NAMES = Map.ofEntries(
+            Map.entry(1L, "\u6c34\u7c7b\u6545\u969c"),
+            Map.entry(2L, "\u7f51\u7edc\u901a\u8baf"),
+            Map.entry(3L, "\u95e8\u7a97\u5bb6\u5177"),
+            Map.entry(4L, "\u8bbe\u5907\u4e0e\u7535\u5668"),
+            Map.entry(5L, "\u5176\u4ed6\u62a5\u4fee"),
+            Map.entry(6L, "\u7535\u7c7b\u6545\u969c"),
+            Map.entry(7L, "\u571f\u5efa\u8bbe\u65bd"));
 
     private final WorkerScheduleRepository scheduleRepository;
     private final UserRepository userRepository;

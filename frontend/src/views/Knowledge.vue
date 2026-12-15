@@ -326,12 +326,10 @@ import {
   reviewKnowledge, rollbackKnowledge, testKnowledgeRetrieval, updateKnowledge
 , getRagStatus, syncRagChroma, getRetrievalLogs, getAiOverview } from '../api/knowledge';
 import { formatApiError } from '../api/http';
+import { REPAIR_CATEGORIES, getRepairCategoryName } from '../constants/repairCategories';
 
 const STATUS_TEXT = { PENDING: '待审核', APPROVED: '已通过', REJECTED: '已驳回', OFFLINE: '已下线' };
-const CATEGORIES = [
-  { id: 1, name: '水电维修' }, { id: 2, name: '网络故障' },
-  { id: 3, name: '门窗家具' }, { id: 4, name: '报修咨询' }
-];
+const CATEGORIES = REPAIR_CATEGORIES;
 const EQUIPMENT_TYPES = ['空调', '热水器', '路由器', '灯具', '门锁', '马桶', '水龙头', '插座', '窗户', '风扇', '洗衣机', '其他'];
 const FAULT_TYPES = ['无法启动', '漏水', '异响', '断网', '闪烁', '损坏', '堵塞', '发热', '松动', '其他'];
 const INDEX_STATUSES = ['PENDING', 'READY', 'FAILED', 'STALE'];
@@ -496,6 +494,10 @@ function computeStats() {
   stats.value.totalKnowledge = all.length;
   stats.value.pending = all.filter((x) => x.reviewStatus === 'PENDING').length;
   stats.value.indexFailed = all.filter((x) => x.indexStatus === 'FAILED').length;
+}
+
+function categoryName(id) {
+  return getRepairCategoryName(id);
 }
 
 async function load() {
