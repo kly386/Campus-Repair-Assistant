@@ -25,7 +25,7 @@ import java.util.Map;
  *
  * @Description 大文件分片上传（init/chunk/complete 三段式）与
  *              小文件批量上传/打包下载两类接口的 HTTP 入口。
- * @Author 开璐瑶
+ * @Author fastwind-1000
  * @Date 2026-10-27
  * @Version 1.0
  */

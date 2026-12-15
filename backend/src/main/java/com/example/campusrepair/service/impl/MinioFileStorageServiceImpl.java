@@ -65,7 +65,7 @@ import java.util.concurrent.ConcurrentHashMap;
  *              与原 OSS 版的差异：分片会话以 file_object 表为权威存放
  *              （init 即落一行 file_type='multipart' / file_size 为空的记录），
  *              内存 Map 仅作加速缓存——双 Tomcat 集群/进程重启不再丢会话。
- * @Author 开璐瑶
+ * @Author fastwind-1000
  * @Date 2026-10-31
  * @Version 1.0
  */

@@ -15,7 +15,7 @@ import java.util.Map;
  *              每支分片独立请求，天然支持断点续传；
  *              ② 小文件批量读写：一次请求打包上传 N 个文件（元数据批量落库），
  *              一次请求把多个文件打包成 ZIP 下载。
- * @Author 开璐瑶
+ * @Author fastwind-1000
  * @Date 2026-10-27
  * @Version 1.0
  */

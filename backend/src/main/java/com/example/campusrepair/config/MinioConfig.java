@@ -25,7 +25,7 @@ import java.net.URI;
  *              上下文照常启动，只是文件上传接口明确提示"MinIO 未配置"，不影响其余功能。
  *              注意不能用 @ConditionalOnProperty——它只判断属性"是否存在"而非值非空。
  *              MinIO 不支持虚拟主机样式桶地址，必须 forcePathStyle。
- * @Author 开璐瑶
+ * @Author fastwind-1000
  * @Date 2026-10-31
  * @Version 1.0
  */
