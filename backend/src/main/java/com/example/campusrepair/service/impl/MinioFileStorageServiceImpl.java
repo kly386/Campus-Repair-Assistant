@@ -25,6 +25,7 @@ import software.amazon.awssdk.services.s3.model.CompletedPart;
 import software.amazon.awssdk.services.s3.model.CreateBucketRequest;
 import software.amazon.awssdk.services.s3.model.CreateMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.CreateMultipartUploadResponse;
+import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.HeadBucketRequest;
@@ -451,6 +452,43 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
             log.warn("计算文件 MD5 失败（不影响上传）: name={} reason={}",
                     file.getOriginalFilename(), e.getMessage());
             return null;
+        }
+    }
+
+    /** ============================== 删除 ============================== */
+
+    @Override
+    public void deleteFile(Long fileId) {
+        FileObject meta = fileObjectRepository.findById(fileId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "文件不存在: " + fileId));
+        // 与其他文件接口一致的归属校验：学生只能删自己工单的附件
+        fileAccessGuard.assertFileReadable(meta);
+
+        String objectKey = meta.getObjectKey();
+        // 秒传/去重会让多条元数据共享同一 objectKey，先数一下除自己外还有没有别的引用
+        long otherRefs = fileObjectRepository.countByObjectKeyAndIdNot(objectKey, fileId);
+        fileObjectRepository.delete(meta);
+        if (otherRefs > 0) {
+            // 物理对象仍被其他附件引用，只移除这一行元数据，物理文件保留
+            log.info("[FILE] 删除附件 fileId={} objectKey={}，仍有 {} 条记录引用，保留物理对象",
+                    fileId, objectKey, otherRefs);
+            return;
+        }
+        if (s3Client == null) {
+            // MinIO 未配置：元数据已清理，不阻断请求
+            log.warn("[FILE] 删除附件 fileId={}：MinIO 未配置，仅清理元数据", fileId);
+            return;
+        }
+        try {
+            s3Client.deleteObject(DeleteObjectRequest.builder()
+                    .bucket(minioProperties.getBucket())
+                    .key(objectKey)
+                    .build());
+            log.info("[FILE] 删除附件 fileId={} objectKey={}，引用已归零，物理对象已删除", fileId, objectKey);
+        } catch (Exception e) {
+            // 元数据已删，物理对象删失败对用户无感，留日志便于排查孤儿对象
+            log.warn("[FILE] 物理对象删除失败（元数据已删）: fileId={} objectKey={} reason={}",
+                    fileId, objectKey, e.getMessage());
         }
     }
 

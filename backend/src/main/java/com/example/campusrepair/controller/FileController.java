@@ -7,6 +7,7 @@ import com.example.campusrepair.service.FileStorageService;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -126,6 +127,22 @@ public class FileController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "ids 参数无效");
         }
         fileStorageService.downloadZip(idList, response);
+    }
+
+    /** ---------- 删除 ---------- */
+
+    /**
+     * 删除附件。
+     *
+     * <p>权限复用 file:upload（方案二：能上传就能删，不新增权限点，数据库零改动）；
+     * 归属校验在服务层执行，学生只能删自己工单的附件。
+     * 物理对象仅在"没有其他记录引用"时才真正删除——秒传去重会让多条元数据共享 objectKey。</p>
+     */
+    @DeleteMapping("/{fileId}")
+    @RequirePermission("file:upload")
+    public Map<String, Object> delete(@PathVariable Long fileId) {
+        fileStorageService.deleteFile(fileId);
+        return Map.of("deleted", true, "fileId", fileId);
     }
 
 }

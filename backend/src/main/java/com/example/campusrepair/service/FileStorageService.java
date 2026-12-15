@@ -48,6 +48,14 @@ public interface FileStorageService {
      */
     Map<String, Object> checkInstantUpload(String md5, String fileName, Long orderId);
 
+    /**
+     * 删除附件：先删元数据行，物理对象仅在"没有其他记录引用"时才真正删除。
+     * 秒传/去重会让多条元数据共享同一个 objectKey，直接删物理文件会让别人的附件变 404。
+     *
+     * @param fileId 文件记录 ID
+     */
+    void deleteFile(Long fileId);
+
     /** 生成私有 Bucket 的临时签名下载 URL（默认 30 分钟有效） */
     Map<String, String> getSignedUrl(Long fileId);
 
