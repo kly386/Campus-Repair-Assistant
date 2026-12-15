@@ -3,7 +3,9 @@ import vue from '@vitejs/plugin-vue'
 
 // dev 与 preview 共用同一套代理：/api 走 HTTP，/ws 走 WebSocket
 function createProxy() {
-  const target = process.env.VITE_API_TARGET || 'http://localhost:8081'
+  // 显式使用 127.0.0.1：Windows 下 localhost 可能优先解析到 ::1，
+  // 而后端只监听 IPv4，会导致代理 ECONNREFUSED（AggregateError）
+  const target = process.env.VITE_API_TARGET || 'http://127.0.0.1:8081'
   return {
     '/api': {
       target,
