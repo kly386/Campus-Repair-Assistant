@@ -40,7 +40,7 @@ public final class StreamJob {
     public static void main(String[] args) throws Exception {
         Map<String, String> params = parseArgs(args);
 
-       //读参数 运行之后命令行的参数window-seconds 没有默认是10s
+       //段1：读参数 运行之后命令行的参数window-seconds 没有默认是10s
         String source = param(params, "source", env("STREAM_SOURCE", "generator"));
         int windowSeconds = intParam(params, "window-seconds", 10);
         int timeoutMinutes = intParam(params, "timeout-minutes", 1);
@@ -64,18 +64,18 @@ public final class StreamJob {
         String jdbcUser = param(params, "jdbc-user", env("DB_USERNAME", "root"));
         String jdbcPassword = param(params, "jdbc-password", env("DB_PASSWORD", "root"));
 
-        // Flink 的"大环境"
+        // 2.创建执行环境Flink 的"大环境"
         StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
         env.setParallelism(Math.max(1, parallelism)); //默认 1；堆积时可通过 --parallelism 扩容（不超过 topic 分区数）
         if (checkpointMs > 0) {
             // 消费端确认：checkpoint 成功后 KafkaSource 才提交 offset，失败重放由 eventId 去重保证幂等
-            env.enableCheckpointing(checkpointMs, CheckpointingMode.AT_LEAST_ONCE);
-            env.getCheckpointConfig().setMinPauseBetweenCheckpoints(1000L);
-            env.getCheckpointConfig().setCheckpointTimeout(60000L);
-            env.getCheckpointConfig().setMaxConcurrentCheckpoints(1);
-            env.getCheckpointConfig().setTolerableCheckpointFailureNumber(3);
+            env.enableCheckpointing(checkpointMs, CheckpointingMode.AT_LEAST_ONCE);   // 5 秒一次
+            env.getCheckpointConfig().setMinPauseBetweenCheckpoints(1000L);           // 两次之间至少隔 1 秒
+            env.getCheckpointConfig().setCheckpointTimeout(60000L);                   // 单次 60 秒超时
+            env.getCheckpointConfig().setMaxConcurrentCheckpoints(1);                 // 不并发做 checkpoint
+            env.getCheckpointConfig().setTolerableCheckpointFailureNumber(3);         // 连续失败 3 次才让作业挂
         }
-        //选择数据源 kafka GeneratorSource (默认假数据)
+        //3. 选择数据源 kafka GeneratorSource (默认假数据)
         DataStream<String> raw;
         if ("kafka".equalsIgnoreCase(source)) {
             KafkaSource<String> kafkaSource = KafkaSource.<String>builder()
@@ -92,13 +92,13 @@ public final class StreamJob {
             System.out.println("[STREAM-JOB] source=generator intervalMs=" + generatorInterval);
         }
 
-        //把原本的json文本翻译成工单对象
+        //4. 把原本的json文本翻译成工单对象
         DataStream<OrderEvent> events = raw
                 .map(new EventParser())
                 .name("parse-json")
                 .filter(event -> event != null)
                 .name("drop-invalid");
-
+        //5.工单支线的两条路线
         // 1) 滚动窗口聚合 -> stream_window_stat（统计 没输入就10s一段（一个桶））
         DataStream<StatRow> stats = events
                 .windowAll(TumblingProcessingTimeWindows.of(Time.seconds(windowSeconds)))
@@ -120,7 +120,7 @@ public final class StreamJob {
                 .name("timeout-detector");
         alerts.addSink(new MysqlAlertSink(jdbcUrl, jdbcUser, jdbcPassword)).name("mysql-alert-sink");
 
-        // 3) 埋点 -> 用户画像实时特征 -> user_profile
+        // 6埋点 -> 用户画像实时特征 -> user_profile
         //   (1) 与工单事件用不同 topic；generator 模式用 TrackGeneratorSource 假数据
         DataStream<String> trackRaw;
         if ("kafka".equalsIgnoreCase(source)) {
@@ -164,6 +164,7 @@ public final class StreamJob {
                 + " timeoutMinutes=" + timeoutMinutes + " jdbc=" + jdbcUrl
                 + " trackTopic=" + trackTopic + " trackStartOffset=" + trackStartOffset
                 + " parallelism=" + env.getParallelism() + " checkpointMs=" + checkpointMs);
+        //7.开始启动项目
         env.execute("campus-repair-stream-job");  //启动项目
     }
 

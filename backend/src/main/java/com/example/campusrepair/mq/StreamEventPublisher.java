@@ -65,7 +65,7 @@ public class StreamEventPublisher {
             props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers);
             props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
             props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
-            // 生产端可靠性：所有 ISR 确认 + 幂等发送（防重试产生重复/乱序）+ 无限重试
+            // 可靠性参数：生产端可靠性：所有 ISR 确认 + 幂等发送（防重试产生重复/乱序）+ 无限重试
             props.put(ProducerConfig.ACKS_CONFIG, "all");
             props.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true);
             props.put(ProducerConfig.RETRIES_CONFIG, Integer.MAX_VALUE);

@@ -89,12 +89,13 @@ public class TrackServiceImpl implements TrackService {
         if (userId == null || request == null) {
             return;
         }
+        // （1）白名单校验：只认 7 种事件
         String type = request.getEventType() == null ? "" : request.getEventType().trim().toLowerCase();
         if (!ALLOWED_TYPES.contains(type)) {
             log.debug("[TRACK] 忽略未知事件类型 type={}", type);
             return;
         }
-
+        //（2）停留时长归一化：非 stay 事件一律 0，超过 30 分钟截断
         int duration = normalizeDuration(type, request.getDurationMs());
         String eventId = trimToNull(request.getEventId());
         if (eventId == null) {
@@ -123,7 +124,7 @@ public class TrackServiceImpl implements TrackService {
         // ！！！旁路：把埋点发给 Kafka，交给 Flink 实时聚合画像（未开启 STREAM_ENABLED 时为空转）
         streamEventPublisher.publishTrack(userId, eventId, type, event.getTargetType(), event.getTargetId(),
                 event.getPage(), event.getDurationMs(), event.getSessionId());
-
+        //⑤ 内存累加器
         FeatureAcc acc = cache.computeIfAbsent(userId, key -> new FeatureAcc());
         acc.total.incrementAndGet();
         switch (type) {

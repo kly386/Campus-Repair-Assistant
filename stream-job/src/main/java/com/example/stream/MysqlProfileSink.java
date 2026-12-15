@@ -57,7 +57,7 @@ public class MysqlProfileSink extends RichSinkFunction<UserProfileRow> {
         connection = DriverManager.getConnection(jdbcUrl, username, password);
         statement = connection.prepareStatement(UPSERT_SQL);
     }
-
+     //写入与重连
     @Override
     public void invoke(UserProfileRow value, Context context) {
         try {
@@ -74,7 +74,7 @@ public class MysqlProfileSink extends RichSinkFunction<UserProfileRow> {
             }
         }
     }
-
+      //参数绑定
     private void write(UserProfileRow value) throws SQLException {
         statement.setLong(1, value.userId);
         statement.setLong(2, value.eventTotal);
@@ -100,7 +100,7 @@ public class MysqlProfileSink extends RichSinkFunction<UserProfileRow> {
             LOG.warn("[PROFILE-SINK] 重连失败: {}", e.getMessage());
         }
     }
-
+        //资源关闭
     @Override
     public void close() {
         closeQuietly();

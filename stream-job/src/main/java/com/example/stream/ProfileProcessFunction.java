@@ -46,14 +46,14 @@ public class ProfileProcessFunction extends KeyedProcessFunction<Long, TrackEven
                 .build());
         seenEvents = getRuntimeContext().getMapState(seenDescriptor);
     }
-
+      //幂等去重，已处理的 `eventId` 直接返回
     @Override
     public void processElement(TrackEvent event, Context ctx, Collector<UserProfileRow> out) throws Exception {
         String eventId = event.eventId == null ? null : event.eventId.trim();
         if (eventId != null && !eventId.isEmpty() && seenEvents.contains(eventId)) {
             return;
         }
-
+         //总量与分类累加
         ProfileAcc acc = accState.value();
         if (acc == null) {
             acc = new ProfileAcc();
@@ -74,20 +74,21 @@ public class ProfileProcessFunction extends KeyedProcessFunction<Long, TrackEven
                 // pageview / impression 只计入总量
             }
         }
+        // 维度统计 用于计算最常交互对象和最常访问页面
         if (event.targetType != null && !event.targetType.isEmpty()) {
             acc.targetCount.merge(event.targetType, 1L, Long::sum);
         }
         if (event.page != null && !event.page.isEmpty()) {
             acc.pageCount.merge(event.page, 1L, Long::sum);
         }
-
+        //状态更新和输出
         accState.update(acc);
         if (eventId != null && !eventId.isEmpty()) {
             seenEvents.put(eventId, true);
         }
         out.collect(toRow(event.userId, acc));
     }
-
+     //结果组装 计算平均停留、最热对象/页面、活跃度、兴趣标签
     private UserProfileRow toRow(Long userId, ProfileAcc acc) {
         UserProfileRow row = new UserProfileRow();
         row.userId = userId;
@@ -116,7 +117,7 @@ public class ProfileProcessFunction extends KeyedProcessFunction<Long, TrackEven
         }
         return "低活跃";
     }
-
+   //兴趣标签规则
     private List<String> buildTags(ProfileAcc acc, long avgStayMs) {
         List<String> tags = new ArrayList<>();
         if (acc.like >= 5) {

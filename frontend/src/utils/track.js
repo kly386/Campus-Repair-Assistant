@@ -45,6 +45,7 @@ function newEventId() {
 
 //  核心上报函数
 export function track(eventType, options = {}) {
+  //事件类型：click/like/favorite/share/stay/pageview/impression
   if (!eventType) {
     return false;
   }
@@ -107,7 +108,6 @@ export function installTracker(router) {
     }
     currentPage = to.path;
     enterAt = now;
-    track('pageview', { page: to.path });
   });
 
   document.addEventListener('visibilitychange', () => {
