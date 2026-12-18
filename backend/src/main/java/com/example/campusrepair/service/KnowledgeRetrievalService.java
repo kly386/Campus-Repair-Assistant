@@ -8,6 +8,7 @@ import com.example.campusrepair.entity.KnowledgeBase;
 import com.example.campusrepair.entity.KnowledgeRetrievalLog;
 import com.example.campusrepair.repository.KnowledgeBaseRepository;
 import com.example.campusrepair.repository.KnowledgeRetrievalLogRepository;
+import com.example.campusrepair.service.rag.RetrievedDoc;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -37,6 +38,7 @@ public class KnowledgeRetrievalService {
     private final EmbeddingService embeddingService;
     private final com.example.campusrepair.service.rag.VectorStoreClient chromaVectorStoreClient;
     private final KnowledgeDocumentBuilder documentBuilder;
+    private final DocumentChunkSearchService documentChunkSearchService;
 
     public List<DiagnosisResult.Match> search(String question) {
         return search(question, null, null, null);
@@ -47,7 +49,9 @@ public class KnowledgeRetrievalService {
         String q = question == null ? "" : question.trim();
         if (q.isEmpty()) return List.of();
         if (!ragProperties.isHybridEnabled()) {
-            List<DiagnosisResult.Match> matches = alignEquipment(knowledgeVectorCache.search(q), q);
+            List<DiagnosisResult.Match> knowledgeMatches = knowledgeVectorCache.search(q);
+            List<DiagnosisResult.Match> matches = alignEquipment(
+                    mergeLegacyMatches(knowledgeMatches, documentFallbackMatches(q)), q);
             String mode = detectMode(matches);
             logSafe(buildLog(userId, conversationId, diagnosisSessionId, q, mode, 3,
                     List.of(), toHitMaps(matches, mode), toHitMaps(matches, mode), List.of(), toHitMaps(matches, "FINAL"),
@@ -56,31 +60,58 @@ public class KnowledgeRetrievalService {
         }
 
         try {
-            VectorSearch vector = vectorSearch(q, Math.max(1, ragProperties.getVectorTopK()));
-            List<ScoredDoc> vectorHits = vector.hits();
-            List<ScoredDoc> bm25Hits = ragProperties.isBm25Enabled() ? bm25Search(q, ragProperties.getBm25TopK()) : List.of();
-            List<ScoredDoc> fused = rrfFuse(vectorHits, bm25Hits, ragProperties.getFusionTopK());
-            // Reranker 预留：当前无模型时按融合分排序
-            List<ScoredDoc> finalHits = fused.stream().limit(Math.max(1, ragProperties.getFinalTopK())).toList();
-            List<DiagnosisResult.Match> matches = finalHits.stream().map(this::toMatch).toList();
-            List<DiagnosisResult.Match> reranked = (reranker != null && reranker.enabled()) ? reranker.rerank(q, matches) : matches;
-            matches = alignEquipment(reranked, q);
-
-            String mode = (bm25Hits.isEmpty() ? "HYBRID_VECTOR_ONLY" : "HYBRID_RRF");
-            if ("LIKE".equals(vector.mode()) && bm25Hits.isEmpty()) mode = "LIKE";
-            if ("CHROMA".equals(vector.mode())) {
-                mode = bm25Hits.isEmpty() ? "CHROMA_VECTOR" : "HYBRID_CHROMA_RRF";
+            Optional<float[]> queryEmbedding = embedQuery(q);
+            VectorSearch vector = vectorSearch(q, queryEmbedding,
+                    Math.max(1, ragProperties.getVectorTopK()));
+            List<ScoredDoc> knowledgeVectorHits = vector.hits();
+            List<ScoredDoc> knowledgeBm25Hits = ragProperties.isBm25Enabled()
+                    ? bm25Search(q, ragProperties.getBm25TopK()) : List.of();
+            // 文档分块两路：向量（Chroma 回查 MySQL）+ BM25；都为空时用 LIKE 兜底
+            List<ScoredDoc> documentVectorHits = documentVectorSearch(
+                    queryEmbedding.orElse(null), ragProperties.getVectorTopK());
+            List<ScoredDoc> documentBm25Hits = ragProperties.isBm25Enabled()
+                    ? documentBm25Search(q, ragProperties.getBm25TopK()) : List.of();
+            List<ScoredDoc> documentLikeHits = List.of();
+            if (documentChunkSearchService != null
+                    && documentVectorHits.isEmpty() && documentBm25Hits.isEmpty()) {
+                documentLikeHits = documentLikeSearch(q, ragProperties.getBm25TopK());
             }
-            if ("VECTOR_LOW".equals(vector.mode()) && vectorHits.isEmpty() && bm25Hits.isEmpty()) {
+
+            // 四路召回统一去重 + RRF(k=60)：知识向量 / 知识 BM25 / 文档向量 / 文档 BM25（+ LIKE 兜底）
+            // 文档通道按可配置权重参与融合：文档候选通常远少于知识条目，不加权会系统性放大文档来源
+            double docWeight = ragProperties.getDocumentChannelWeight();
+            List<ScoredDoc> fused = rrfFuse(List.of(
+                            new Channel(knowledgeVectorHits, 1.0),
+                            new Channel(knowledgeBm25Hits, 1.0),
+                            new Channel(documentVectorHits, docWeight),
+                            new Channel(documentBm25Hits, docWeight),
+                            new Channel(documentLikeHits, docWeight)),
+                    ragProperties.getFusionTopK());
+
+            boolean hasDocument = !documentVectorHits.isEmpty() || !documentBm25Hits.isEmpty()
+                    || !documentLikeHits.isEmpty();
+            if ("VECTOR_LOW".equals(vector.mode()) && knowledgeVectorHits.isEmpty()
+                    && knowledgeBm25Hits.isEmpty() && documentVectorHits.isEmpty()
+                    && documentBm25Hits.isEmpty() && documentLikeHits.isEmpty()) {
                 List<DiagnosisResult.Match> fallbackMatches = alignEquipment(knowledgeVectorCache.search(q), q);
                 logSafe(buildLog(userId, conversationId, diagnosisSessionId, q, "LIKE", 3,
                         List.of(), toHitMaps(fallbackMatches, "LIKE"), toHitMaps(fallbackMatches, "LIKE"), List.of(),
                         toHitMaps(fallbackMatches, "LIKE"), null, elapsed(start), null));
                 return fallbackMatches;
             }
-            Double topScore = finalHits.isEmpty() ? null : finalHits.get(0).score;
+            String mode = resolveMode(vector.mode(), knowledgeBm25Hits, hasDocument);
+            // 关键顺序：先在整个融合候选集上重排序，再做 Top-K 截断。
+            // 否则第 6 名这类“本该进 Top-5”的分块会被永久截掉，重排序无从补救。
+            List<ScoredDoc> reranked = rerankDocs(q, fused);
+            List<DiagnosisResult.Match> ordered = alignEquipment(
+                    reranked.stream().map(this::toMatch).toList(), q);
+            List<DiagnosisResult.Match> matches = diversify(ordered, ragProperties.getFinalTopK());
+            Double topScore = fused.isEmpty() ? null : fused.get(0).score();
             logSafe(buildLog(userId, conversationId, diagnosisSessionId, q, mode, ragProperties.getFinalTopK(),
-                    toDocMaps(bm25Hits), toDocMaps(vectorHits), toDocMaps(fused), toHitMaps(reranked, "RERANK"), toDocMaps(finalHits),
+                    toDocMaps(concat(knowledgeBm25Hits, documentBm25Hits)),
+                    toDocMaps(concat(knowledgeVectorHits, documentVectorHits, documentLikeHits)),
+                    toDocMaps(fused),
+                    toHitMaps(ordered, "RERANK"), toDocMaps(keepOrder(fused, matches)),
                     topScore, elapsed(start), null));
             return matches;
         } catch (Exception e) {
@@ -113,7 +144,8 @@ public class KnowledgeRetrievalService {
             return resp;
         }
 
-        VectorSearch vector = vectorSearch(q, boundedTopK);
+        Optional<float[]> queryEmbedding = embedQuery(q);
+        VectorSearch vector = vectorSearch(q, queryEmbedding, boundedTopK);
         resp.setSearchMode(vector.mode());
         resp.setHits(toResponseHitsFromDocs(vector.hits()));
 
@@ -121,13 +153,29 @@ public class KnowledgeRetrievalService {
             List<ScoredDoc> bm25Hits = ragProperties.isBm25Enabled()
                     ? bm25Search(q, ragProperties.getBm25TopK()) : List.of();
             List<ScoredDoc> vectorHits = vector.hits();
-            List<ScoredDoc> fused = rrfFuse(vectorHits, bm25Hits, ragProperties.getFusionTopK());
-            List<ScoredDoc> finalHits = rerankDocs(q, fused.stream().limit(boundedTopK).toList());
+            // 文档分块也纳入检索测试，便于管理员验证文档是否可召回
+            List<ScoredDoc> documentVectorHits = documentVectorSearch(
+                    queryEmbedding.orElse(null), boundedTopK);
+            List<ScoredDoc> documentBm25Hits = ragProperties.isBm25Enabled()
+                    ? documentBm25Search(q, ragProperties.getBm25TopK()) : List.of();
+            List<ScoredDoc> allBm25Hits = new ArrayList<>(bm25Hits);
+            allBm25Hits.addAll(documentBm25Hits);
+            double docWeight = ragProperties.getDocumentChannelWeight();
+            List<ScoredDoc> fused = rrfFuse(
+                    List.of(new Channel(vectorHits, 1.0),
+                            new Channel(bm25Hits, 1.0),
+                            new Channel(documentVectorHits, docWeight),
+                            new Channel(documentBm25Hits, docWeight)),
+                    ragProperties.getFusionTopK());
+            // 先重排序，再按管理员指定的 Top-K 截断
+            List<ScoredDoc> finalHits = rerankDocs(q, fused).stream()
+                    .limit(boundedTopK)
+                    .toList();
             resp.setHits(toResponseHitsFromDocs(finalHits));
-            resp.setBm25Hits(toResponseHitsFromDocs(bm25Hits));
+            resp.setBm25Hits(toResponseHitsFromDocs(allBm25Hits));
             resp.setVectorHits(toResponseHitsFromDocs(vectorHits));
             resp.setFusedHits(toResponseHitsFromDocs(fused));
-            resp.setSearchMode(vector.mode() + (bm25Hits.isEmpty() ? "+RRF" : "+BM25_RRF"));
+            resp.setSearchMode(vector.mode() + (allBm25Hits.isEmpty() ? "+RRF" : "+BM25_RRF"));
             resp.setNote("Production vector source, BM25, and fused candidates; category filter is not used by production.");
             logSafe(buildLog(null, null, null, q, "TEST_HYBRID", boundedTopK,
                     toDocMaps(bm25Hits), toDocMaps(vectorHits), toDocMaps(fused), List.of(), toDocMaps(finalHits),
@@ -139,34 +187,44 @@ public class KnowledgeRetrievalService {
         return resp;
     }
 
-    private VectorSearch vectorSearch(String query, int topK) {
-        if (chromaVectorStoreClient != null && chromaVectorStoreClient.enabled()) {
+    private Optional<float[]> embedQuery(String query) {
+        if (embeddingService == null || query == null || query.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            return embeddingService.embed(query);
+        } catch (Exception e) {
+            log.warn("query embedding failed: {}", e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    private VectorSearch vectorSearch(String query, Optional<float[]> queryEmbedding, int topK) {
+        if (chromaVectorStoreClient != null && chromaVectorStoreClient.enabled()
+                && queryEmbedding != null && queryEmbedding.isPresent()) {
             try {
-                Optional<float[]> embedding = embeddingService.embed(query);
-                if (embedding.isPresent()) {
-                    List<com.example.campusrepair.service.rag.VectorStoreClient.QueryHit> chromaHits =
-                            chromaVectorStoreClient.query(embedding.get(), topK);
-                    if (!chromaHits.isEmpty()) {
-                        Map<Long, KnowledgeBase> byId = new HashMap<>();
-                        for (KnowledgeBase kb : knowledgeBaseRepository.findAllById(
-                                chromaHits.stream().map(
-                                        com.example.campusrepair.service.rag.VectorStoreClient.QueryHit::knowledgeId
-                                ).toList())) {
-                            byId.put(kb.getId(), kb);
+                List<com.example.campusrepair.service.rag.VectorStoreClient.QueryHit> chromaHits =
+                        chromaVectorStoreClient.query(queryEmbedding.get(), topK);
+                if (!chromaHits.isEmpty()) {
+                    Map<Long, KnowledgeBase> byId = new HashMap<>();
+                    for (KnowledgeBase kb : knowledgeBaseRepository.findAllById(
+                            chromaHits.stream().map(
+                                    com.example.campusrepair.service.rag.VectorStoreClient.QueryHit::knowledgeId
+                            ).toList())) {
+                        byId.put(kb.getId(), kb);
+                    }
+                    List<ScoredDoc> hits = new ArrayList<>();
+                    for (var hit : chromaHits) {
+                        KnowledgeBase kb = byId.get(hit.knowledgeId());
+                        if (kb == null || Boolean.TRUE.equals(kb.getIsDeleted())
+                                || !"APPROVED".equals(kb.getReviewStatus())
+                                || hit.score() < knowledgeVectorCache.minSimilarity()) {
+                            continue;
                         }
-                        List<ScoredDoc> hits = new ArrayList<>();
-                        for (var hit : chromaHits) {
-                            KnowledgeBase kb = byId.get(hit.knowledgeId());
-                            if (kb == null || Boolean.TRUE.equals(kb.getIsDeleted())
-                                    || !"APPROVED".equals(kb.getReviewStatus())
-                                    || hit.score() < knowledgeVectorCache.minSimilarity()) {
-                                continue;
-                            }
-                            hits.add(new ScoredDoc(kb, hit.score(), "CHROMA", hit.score()));
-                        }
-                        if (!hits.isEmpty()) {
-                            return new VectorSearch("CHROMA", hits);
-                        }
+                        hits.add(new ScoredDoc(RetrievedDoc.fromKnowledge(kb), hit.score(), "CHROMA", hit.score()));
+                    }
+                    if (!hits.isEmpty()) {
+                        return new VectorSearch("CHROMA", hits);
                     }
                 }
             } catch (Exception e) {
@@ -182,27 +240,127 @@ public class KnowledgeRetrievalService {
         List<ScoredDoc> hits = result.hits().stream()
                 .filter(hit -> hit.kb() != null && hit.kb().getId() != null)
                 .filter(hit -> !"VECTOR".equals(hit.source()) || hit.selected())
-                .map(hit -> new ScoredDoc(hit.kb(), hit.similarity() == null ? 0.0 : hit.similarity(),
+                .map(hit -> new ScoredDoc(RetrievedDoc.fromKnowledge(hit.kb()),
+                        hit.similarity() == null ? 0.0 : hit.similarity(),
                         hit.source(), hit.similarity()))
                 .toList();
         return new VectorSearch(result.searchMode(), hits);
+    }
+
+    private List<ScoredDoc> documentVectorSearch(float[] embedding, int topK) {
+        if (documentChunkSearchService == null || embedding == null) {
+            return List.of();
+        }
+        try {
+            return documentChunkSearchService.vectorSearch(embedding, Math.max(1, topK)).stream()
+                    .map(this::toScoredDoc)
+                    .toList();
+        } catch (Exception e) {
+            log.warn("document chunk vector search failed: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    private List<ScoredDoc> documentBm25Search(String query, int topK) {
+        if (documentChunkSearchService == null) {
+            return List.of();
+        }
+        try {
+            return documentChunkSearchService.bm25Search(query, Math.max(1, topK)).stream()
+                    .map(this::toScoredDoc)
+                    .toList();
+        } catch (Exception e) {
+            log.warn("document chunk bm25 search failed: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    private List<ScoredDoc> documentLikeSearch(String query, int topK) {
+        if (documentChunkSearchService == null) {
+            return List.of();
+        }
+        try {
+            return documentChunkSearchService.likeSearch(query, Math.max(1, topK)).stream()
+                    .map(this::toScoredDoc)
+                    .toList();
+        } catch (Exception e) {
+            log.warn("document chunk like search failed: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    private ScoredDoc toScoredDoc(RetrievedDoc doc) {
+        String source = doc.getSource() == null ? "CHROMA" : doc.getSource();
+        return new ScoredDoc(doc, doc.getScore(), source, doc.getVectorSimilarity());
+    }
+
+    private List<DiagnosisResult.Match> documentFallbackMatches(String query) {
+        if (documentChunkSearchService == null) {
+            return List.of();
+        }
+        List<ScoredDoc> docs = ragProperties.isBm25Enabled()
+                ? documentBm25Search(query, ragProperties.getBm25TopK())
+                : documentLikeSearch(query, ragProperties.getBm25TopK());
+        if (docs.isEmpty() && ragProperties.isBm25Enabled()) {
+            docs = documentLikeSearch(query, ragProperties.getBm25TopK());
+        }
+        return docs.stream().map(this::toMatch).toList();
+    }
+
+    /** 旧检索链路只返回知识条目；文档分块按剩余名额追加，保证原有排序语义不变 */
+    private List<DiagnosisResult.Match> mergeLegacyMatches(List<DiagnosisResult.Match> knowledge,
+                                                           List<DiagnosisResult.Match> documents) {
+        List<DiagnosisResult.Match> merged = new ArrayList<>();
+        if (knowledge != null) {
+            merged.addAll(knowledge);
+        }
+        // 旧链路知识条目最多 3 条，文档按 finalTopK 剩余名额追加。
+        // 之前用 max(3, merged.size())，知识条目刚好 3 条时会把文档全部挡掉，非 Hybrid 模式永远召回不到文档。
+        int limit = Math.max(3, ragProperties.getFinalTopK());
+        for (DiagnosisResult.Match doc : documents) {
+            if (merged.size() >= limit) {
+                break;
+            }
+            merged.add(doc);
+        }
+        return merged;
+    }
+
+    private String resolveMode(String vectorMode, List<ScoredDoc> knowledgeBm25Hits, boolean hasDocument) {
+        if ("CHROMA".equals(vectorMode)) {
+            return (knowledgeBm25Hits.isEmpty() && !hasDocument) ? "CHROMA_VECTOR" : "HYBRID_CHROMA_RRF";
+        }
+        if ("LIKE".equals(vectorMode) && knowledgeBm25Hits.isEmpty() && !hasDocument) {
+            return "LIKE";
+        }
+        return (knowledgeBm25Hits.isEmpty() && !hasDocument) ? "HYBRID_VECTOR_ONLY" : "HYBRID_RRF";
     }
 
     private List<ScoredDoc> rerankDocs(String query, List<ScoredDoc> docs) {
         if (reranker == null || !reranker.enabled() || docs.isEmpty()) {
             return docs;
         }
-        Map<Long, ScoredDoc> byId = new HashMap<>();
+        Map<String, ScoredDoc> byKey = new HashMap<>();
         List<DiagnosisResult.Match> matches = docs.stream().map(this::toMatch).toList();
         for (ScoredDoc doc : docs) {
-            if (doc.kb().getId() != null) {
-                byId.putIfAbsent(doc.kb().getId(), doc);
+            if (doc.doc() != null && doc.doc().getDocKey() != null) {
+                byKey.putIfAbsent(doc.doc().getDocKey(), doc);
             }
         }
         return reranker.rerank(query, matches).stream()
-                .map(match -> byId.get(match.getId()))
+                .map(match -> byKey.get(matchKey(match)))
                 .filter(Objects::nonNull)
                 .toList();
+    }
+
+    private String matchKey(DiagnosisResult.Match match) {
+        if (match == null) {
+            return null;
+        }
+        if ("DOCUMENT_CHUNK".equals(match.getSourceType())) {
+            return "chunk:" + match.getChunkId();
+        }
+        return "kb:" + match.getId();
     }
 
     private List<ScoredDoc> bm25Search(String query, int topK) {
@@ -234,54 +392,155 @@ public class KnowledgeRetrievalService {
                 double idf = Math.log(1.0 + (n - dfi + 0.5) / (dfi + 0.5));
                 score += idf * (f / (f + 1.2));
             }
-            if (score > 0) scored.add(new ScoredDoc(rows.get(i), score, "BM25", null));
+            if (score > 0) {
+                scored.add(new ScoredDoc(RetrievedDoc.fromKnowledge(rows.get(i)), score, "BM25", null));
+            }
         }
         scored.sort((a,b)->Double.compare(b.score,a.score));
         return scored.stream().limit(Math.max(1, topK)).toList();
     }
 
-    private List<ScoredDoc> rrfFuse(List<ScoredDoc> vectorHits, List<ScoredDoc> bm25Hits, int topK) {
-        Map<Long, ScoredDoc> byId = new HashMap<>();
-        Map<Long, Double> rrf = new HashMap<>();
-        Map<Long, Double> bestVecSim = new HashMap<>();
+    /** 四路召回统一融合：按 docKey 去重后累加 RRF 分（k=60），支持通道权重 */
+    private List<ScoredDoc> rrfFuse(List<Channel> channels, int topK) {
+        Map<String, ScoredDoc> byKey = new HashMap<>();
+        Map<String, Double> rrf = new HashMap<>();
+        Map<String, Double> bestVecSim = new HashMap<>();
         int k = 60;
-        applyRrf(vectorHits, byId, rrf, bestVecSim, k);
-        applyRrf(bm25Hits, byId, rrf, bestVecSim, k);
-        List<ScoredDoc> out = new ArrayList<>();
-        for (Map.Entry<Long, Double> e : rrf.entrySet()) {
-            ScoredDoc base = byId.get(e.getKey());
-            if (base == null) continue;
-            out.add(new ScoredDoc(base.kb, e.getValue(), "RRF", bestVecSim.get(e.getKey())));
+        for (Channel channel : channels) {
+            if (channel == null) {
+                continue;
+            }
+            applyRrf(channel.hits(), channel.weight(), byKey, rrf, bestVecSim, k);
         }
-        out.sort((a,b)->Double.compare(b.score,a.score));
+        List<ScoredDoc> out = new ArrayList<>();
+        for (Map.Entry<String, Double> e : rrf.entrySet()) {
+            ScoredDoc base = byKey.get(e.getKey());
+            if (base == null) continue;
+            out.add(new ScoredDoc(base.doc(), e.getValue(), "RRF", bestVecSim.get(e.getKey())));
+        }
+        // 确定性排序：同分时依次比较向量相似度、docKey，避免 HashMap 迭代顺序决定名次
+        out.sort((a, b) -> {
+            int cmp = Double.compare(b.score, a.score);
+            if (cmp != 0) {
+                return cmp;
+            }
+            double av = a.vectorSimilarity == null ? -1.0 : a.vectorSimilarity;
+            double bv = b.vectorSimilarity == null ? -1.0 : b.vectorSimilarity;
+            cmp = Double.compare(bv, av);
+            if (cmp != 0) {
+                return cmp;
+            }
+            return docKeyOf(a).compareTo(docKeyOf(b));
+        });
         return out.stream().limit(Math.max(1, topK)).toList();
     }
 
-    private void applyRrf(List<ScoredDoc> hits, Map<Long, ScoredDoc> byId, Map<Long, Double> rrf,
-                           Map<Long, Double> bestVecSim, int k) {
+    private String docKeyOf(ScoredDoc doc) {
+        if (doc == null || doc.doc() == null || doc.doc().getDocKey() == null) {
+            return "";
+        }
+        return doc.doc().getDocKey();
+    }
+
+    private void applyRrf(List<ScoredDoc> hits, double weight, Map<String, ScoredDoc> byKey,
+                          Map<String, Double> rrf, Map<String, Double> bestVecSim, int k) {
+        if (hits == null || weight <= 0) return;
         for (int i = 0; i < hits.size(); i++) {
             ScoredDoc d = hits.get(i);
-            if (d.kb == null || d.kb.getId() == null) continue;
-            byId.putIfAbsent(d.kb.getId(), d);
-            rrf.put(d.kb.getId(), rrf.getOrDefault(d.kb.getId(), 0.0) + 1.0 / (k + i + 1));
+            if (d.doc() == null || d.doc().getDocKey() == null) continue;
+            String key = d.doc().getDocKey();
+            byKey.putIfAbsent(key, d);
+            rrf.put(key, rrf.getOrDefault(key, 0.0) + weight * (1.0 / (k + i + 1)));
             if (d.vectorSimilarity != null) {
-                Double prev = bestVecSim.get(d.kb.getId());
+                Double prev = bestVecSim.get(key);
                 if (prev == null || d.vectorSimilarity > prev) {
-                    bestVecSim.put(d.kb.getId(), d.vectorSimilarity);
+                    bestVecSim.put(key, d.vectorSimilarity);
                 }
             }
         }
     }
 
-    private DiagnosisResult.Match toMatch(ScoredDoc d) {
+    /** 同一文档最多保留 N 个分块，避免一篇手册占满 Top-K；知识条目不限制 */
+    private List<DiagnosisResult.Match> diversify(List<DiagnosisResult.Match> matches, int topK) {
+        if (matches == null || matches.isEmpty()) {
+            return matches;
+        }
+        int limit = Math.max(1, topK);
+        int cap = Math.max(1, ragProperties.getMaxChunksPerDocument());
+        Map<Long, Integer> perDocument = new HashMap<>();
+        List<DiagnosisResult.Match> out = new ArrayList<>();
+        for (DiagnosisResult.Match match : matches) {
+            if (out.size() >= limit) {
+                break;
+            }
+            if (match != null && "DOCUMENT_CHUNK".equals(match.getSourceType())
+                    && match.getDocumentId() != null) {
+                int used = perDocument.getOrDefault(match.getDocumentId(), 0);
+                if (used >= cap) {
+                    continue;
+                }
+                perDocument.put(match.getDocumentId(), used + 1);
+            }
+            out.add(match);
+        }
+        return out;
+    }
+
+    @SafeVarargs
+    private final List<ScoredDoc> concat(List<ScoredDoc>... lists) {
+        List<ScoredDoc> out = new ArrayList<>();
+        for (List<ScoredDoc> list : lists) {
+            if (list != null && !list.isEmpty()) {
+                out.addAll(list);
+            }
+        }
+        return out;
+    }
+
+    /** 按最终 matches 的顺序取回对应的融合结果（保留 RRF 分用于日志） */
+    private List<ScoredDoc> keepOrder(List<ScoredDoc> candidates, List<DiagnosisResult.Match> matches) {
+        Map<String, ScoredDoc> byKey = new HashMap<>();
+        for (ScoredDoc doc : candidates) {
+            if (doc.doc() != null && doc.doc().getDocKey() != null) {
+                byKey.putIfAbsent(doc.doc().getDocKey(), doc);
+            }
+        }
+        List<ScoredDoc> out = new ArrayList<>();
+        for (DiagnosisResult.Match match : matches) {
+            ScoredDoc doc = byKey.get(matchKey(match));
+            if (doc != null) {
+                out.add(doc);
+            }
+        }
+        return out;
+    }
+
+    private record Channel(List<ScoredDoc> hits, double weight) {
+        private Channel {
+            hits = hits == null ? List.of() : hits;
+        }
+    }
+
+    private DiagnosisResult.Match toMatch(ScoredDoc scored) {
+        RetrievedDoc d = scored.doc();
         DiagnosisResult.Match m = new DiagnosisResult.Match();
-        m.setId(d.kb.getId());
-        m.setTitle(d.kb.getTitle());
-        m.setQuestion(d.kb.getQuestion());
-        m.setAnswer(d.kb.getAnswer());
-        m.setCategoryId(d.kb.getCategoryId());
+        m.setId(d.isDocument() ? d.getChunkId() : d.getKnowledgeId());
+        m.setTitle(d.getTitle());
+        m.setQuestion(d.getQuestion());
+        m.setAnswer(d.getAnswer());
+        m.setCategoryId(d.getCategoryId());
         // Preserve original vector similarity for confidence display; RRF fused score is not cosine similarity.
-        m.setSimilarity(d.vectorSimilarity);
+        m.setSimilarity(scored.vectorSimilarity());
+        if (d.isDocument()) {
+            m.setSourceType("DOCUMENT_CHUNK");
+            m.setChunkId(d.getChunkId());
+            m.setDocumentId(d.getDocumentId());
+            m.setDocumentName(d.getDocumentName());
+            m.setPageNumber(d.getPageNumber());
+            m.setSectionTitle(d.getSectionTitle());
+        } else {
+            m.setSourceType("KNOWLEDGE_BASE");
+        }
         return m;
     }
 
@@ -295,25 +554,31 @@ public class KnowledgeRetrievalService {
         if (matches == null || matches.size() < 2) return matches;
         String equipment = detectEquipment(query);
         if (equipment == null) return matches;
-        List<DiagnosisResult.Match> same = new ArrayList<>();
-        List<DiagnosisResult.Match> neutral = new ArrayList<>();
+        List<String> categories = new ArrayList<>(matches.size());
+        boolean hasSameEquipment = false;
         for (DiagnosisResult.Match m : matches) {
             String category = detectEquipment(matchText(m));
+            categories.add(category);
             if (equipment.equals(category)) {
-                same.add(m);
-            } else if (category == null) {
-                neutral.add(m);
+                hasSameEquipment = true;
             }
         }
-        if (same.isEmpty()) return matches;
-        List<DiagnosisResult.Match> out = new ArrayList<>(same);
-        out.addAll(neutral);
+        // 保留 Reranker 给出的顺序，只过滤跨设备候选；不再把同设备整体挪到 neutral 前
+        if (!hasSameEquipment) return matches;
+        List<DiagnosisResult.Match> out = new ArrayList<>(matches.size());
+        for (int i = 0; i < matches.size(); i++) {
+            String category = categories.get(i);
+            if (equipment.equals(category) || category == null) {
+                out.add(matches.get(i));
+            }
+        }
         return out;
     }
 
     private String matchText(DiagnosisResult.Match m) {
         if (m == null) return "";
-        return safe(m.getTitle()) + " " + safe(m.getQuestion());
+        return safe(m.getTitle()) + " " + safe(m.getQuestion()) + " "
+                + safe(m.getDocumentName()) + " " + safe(m.getSectionTitle());
     }
 
     private String detectEquipment(String text) {
@@ -321,13 +586,24 @@ public class KnowledgeRetrievalService {
         String t = text.toLowerCase(Locale.ROOT);
         String best = null;
         int bestHits = 0;
+        int bestPos = Integer.MAX_VALUE;
         for (Map.Entry<String, List<String>> entry : EQUIPMENT_KEYWORDS.entrySet()) {
             int hits = 0;
+            int firstPos = Integer.MAX_VALUE;
             for (String keyword : entry.getValue()) {
-                if (t.contains(keyword.toLowerCase(Locale.ROOT))) hits++;
+                int pos = t.indexOf(keyword.toLowerCase(Locale.ROOT));
+                if (pos >= 0) {
+                    hits++;
+                    firstPos = Math.min(firstPos, pos);
+                }
             }
-            if (hits > bestHits) {
+            if (hits == 0) {
+                continue;
+            }
+            // 命中数相同时看谁在问句里先出现：“空调漏水”应归空调，而不是归“水暖”的漏水
+            if (hits > bestHits || (hits == bestHits && firstPos < bestPos)) {
                 bestHits = hits;
+                bestPos = firstPos;
                 best = entry.getKey();
             }
         }
@@ -344,7 +620,7 @@ public class KnowledgeRetrievalService {
         map.put("水暖", List.of("水龙头", "花洒", "淋浴", "水管", "水锤", "阀门", "马桶", "下水道", "饮水机", "排水管", "漏水"));
         map.put("供电", List.of("停电", "断电", "插座", "插排", "跳闸", "电闸", "空开", "漏电", "电表"));
         map.put("空调", List.of("空调", "外机", "制冷", "制热", "冷气"));
-        map.put("热水器", List.of("热水器", "洗澡水", "水温"));
+        map.put("热水器", List.of("热水器", "洗澡水"));
         map.put("网络", List.of("路由器", "wifi", "断网", "网络"));
         map.put("家具", List.of("衣柜", "柜门", "抽屉", "床架", "书桌"));
         map.put("灯具", List.of("台灯", "灯管", "灯具", "照明"));
@@ -399,10 +675,13 @@ public class KnowledgeRetrievalService {
         if (docs == null) return List.of();
         List<Map<String, Object>> list = new ArrayList<>();
         for (ScoredDoc d : docs) {
+            RetrievedDoc doc = d.doc();
             Map<String, Object> map = new LinkedHashMap<>();
-            map.put("id", d.kb == null ? null : d.kb.getId());
-            map.put("score", d.score);
-            map.put("source", d.source);
+            map.put("id", doc == null ? null : (doc.isDocument() ? doc.getChunkId() : doc.getKnowledgeId()));
+            map.put("docKey", doc == null ? null : doc.getDocKey());
+            map.put("sourceType", doc == null ? null : doc.getSourceType());
+            map.put("score", d.score());
+            map.put("source", d.source());
             list.add(map);
         }
         return list;
@@ -466,11 +745,12 @@ public class KnowledgeRetrievalService {
         if (docs == null) return List.of();
         List<RetrievalTestResponse.Hit> list = new ArrayList<>();
         for (ScoredDoc d : docs) {
+            RetrievedDoc doc = d.doc();
             RetrievalTestResponse.Hit hit = new RetrievalTestResponse.Hit();
-            hit.setKnowledgeId(d.kb() == null ? null : d.kb().getId());
-            hit.setTitle(d.kb() == null ? null : d.kb().getTitle());
-            hit.setQuestion(d.kb() == null ? null : d.kb().getQuestion());
-            hit.setCategoryId(d.kb() == null ? null : d.kb().getCategoryId());
+            hit.setKnowledgeId(doc == null ? null : doc.getKnowledgeId());
+            hit.setTitle(doc == null ? null : doc.getTitle());
+            hit.setQuestion(doc == null ? null : doc.getQuestion());
+            hit.setCategoryId(doc == null ? null : doc.getCategoryId());
             hit.setSimilarity(d.vectorSimilarity());
             hit.setRankScore(d.score());
             hit.setPassedThreshold("VECTOR".equals(d.source()) ? Boolean.TRUE : null);
@@ -601,7 +881,7 @@ public class KnowledgeRetrievalService {
         }
     }
 
-    private record ScoredDoc(KnowledgeBase kb, double score, String source, Double vectorSimilarity) {}
+    private record ScoredDoc(RetrievedDoc doc, double score, String source, Double vectorSimilarity) {}
 
     private record VectorSearch(String mode, List<ScoredDoc> hits) {}
 }
