@@ -69,14 +69,36 @@ public class DiagnosisResult {
         private Long categoryId;
         /** 相似度 0~1（LIKE 降级时为 null） */
         private Double similarity;
+
+        /* ---------- 来源追踪（文档分块入库后新增，可空） ---------- */
+
+        /** 来源类型：KNOWLEDGE_BASE / DOCUMENT_CHUNK */
+        private String sourceType;
+        /** 文档分块 ID（sourceType=DOCUMENT_CHUNK 时有值） */
+        private Long chunkId;
+        /** 文档 ID（sourceType=DOCUMENT_CHUNK 时有值） */
+        private Long documentId;
+        /** 文档名 */
+        private String documentName;
+        /** 页码（PDF 可得） */
+        private Integer pageNumber;
+        /** 章节标题（DOCX 可） */
+        private String sectionTitle;
     }
 
     @Data
     public static class Evidence {
         private Long knowledgeId;
         private String title;
-        private String sourceType; // KNOWLEDGE_BASE
+        private String sourceType; // KNOWLEDGE_BASE / DOCUMENT_CHUNK
         private Double similarity;
         private String snippet;
+
+        /* ---------- 文档来源追踪（可空） ---------- */
+        private Long chunkId;
+        private Long documentId;
+        private String documentName;
+        private Integer pageNumber;
+        private String sectionTitle;
     }
 }
