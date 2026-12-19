@@ -353,8 +353,8 @@ public class OrderProgressServiceImpl implements OrderProgressService {
             recipients.add(order.getWorkerId());
         }
         String title = "工单状态更新：" + to.getLabel();
-        String content = "工单 " + order.getOrderNo() + " 已从「" + from.getLabel()
-                + "」变更为「" + to.getLabel() + "」";
+        String content = truncate("工单 " + order.getOrderNo() + " 已从「" + from.getLabel()
+                + "」变更为「" + to.getLabel() + "」", 500);
         for (Long recipient : recipients) {
             Notification notification = new Notification();
             notification.setUserId(recipient);

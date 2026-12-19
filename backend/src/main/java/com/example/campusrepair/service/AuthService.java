@@ -10,6 +10,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.crypto.bcrypt.BCrypt;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
@@ -80,8 +81,10 @@ public class AuthService {
     }
 
     /**
-     * 忘记密码（学生）：学号 + 姓名 + 图形验证码校验身份后重置密码。
+     * 忘记密码（学生）：学号 + 姓名 + 图形验证码校验身份后重置密码，
+     * 并吊销该用户全部历史会话，确保旧 Token 立即失效。
      */
+    @Transactional
     public void resetPasswordByStudent(String studentNo, String realName, String rawPassword,
                                        String confirmPassword, String captchaId, String captchaCode) {
         if (!StringUtils.hasText(studentNo) || !StringUtils.hasText(realName)) {
@@ -104,9 +107,12 @@ public class AuthService {
                     ErrorCode.VALIDATION_ERROR, ErrorCode.CHANNEL_AUTH);
         }
         user.setPassword(BCrypt.hashpw(rawPassword, BCrypt.gensalt()));
-        // 递增令牌版本，使历史登录会话失效，需重新登录
+        // 递增令牌版本，并显式吊销全部会话，确保旧 Token 立即失效
         user.setTokenVersion((user.getTokenVersion() == null ? 0L : user.getTokenVersion()) + 1);
         userRepository.save(user);
+        int revoked = tokenSessionService.revokeAll(user.getId(), "PASSWORD_RESET");
+        auditService.audit("PASSWORD_RESET", user.getId(), user.getId(), null,
+                "学生通过学号+姓名重置密码，吊销会话 " + revoked + " 个", null);
     }
 
     // ======================== 1. 账号密码登录 ========================
