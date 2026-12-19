@@ -45,14 +45,24 @@ TrackSource(generator | kafka: campus-track-event)
 ## 2. 前置
 
 1. 执行 SQL：`docs/sql/stream-dashboard.sql`（建结果表 + 菜单）。
-2. MySQL 可连接（默认 `localhost:3306/campus_repair`，账号 `root/root`，可用参数覆盖）。
+2. MySQL 可连接（默认 `127.0.0.1:13306/campus_repair`，账号 `root/ChangeMe_123`，
+   可用 `JDBC_URL` / `DB_USERNAME` / `DB_PASSWORD` 环境变量覆盖）。
 3. JDK 17 + Maven 3.9。
 
 ## 3. 运行
 
 ### 3.1 演示模式（无需 Kafka，推荐）
 
-先打包一次，再运行（作业会常驻，Ctrl+C 停止）：
+一键后台启动（自动使用 `JAVA_HOME` 和本机 `mysql-master` 13306）：
+
+```powershell
+cd stream-job
+.\start-stream.ps1
+```
+
+停止：`.\stop-stream.ps1`。日志：`stream-job/logs/stream.log`。
+
+也可以先打包再前台运行（作业会常驻，Ctrl+C 停止）：
 
 ```powershell
 cd stream-job
