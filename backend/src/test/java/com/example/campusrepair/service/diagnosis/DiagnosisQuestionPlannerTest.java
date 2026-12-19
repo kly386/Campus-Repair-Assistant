@@ -16,10 +16,16 @@ class DiagnosisQuestionPlannerTest {
 
     private static final String WATER_USE_QUESTION =
             "水温忽冷忽热时，宿舍里是否也有人同时在用其他水龙头？";
+    private static final String WATER_SOURCE_QUESTION =
+            "你们洗澡用的热水是楼里集中供应，还是单独的热水器（电热水器、燃气热水器或太阳能热水器）？";
     private static final String WATER_USE_CORRELATION_QUESTION =
             "这种情况是否只在别人用水时出现？";
     private static final String WATER_FLOW_QUESTION =
             "水温变化时，花洒出水量也会跟着忽大忽小吗？";
+    private static final String ROUTER_INDICATOR_QUESTION =
+            "红灯旁边标的是什么（比如 Internet、WAN 或 LOS）？";
+    private static final String ROUTER_SCOPE_QUESTION =
+            "现在是宿舍里所有设备都连不上网，还是只有个别设备？";
     private static final String INITIAL_QUESTION = "洗澡水一会烫一会凉，忽上忽下的";
     private static final String OUTAGE_SCOPE_QUESTION = "除你们寝室外，楼道或其他寝室也停电了吗？";
     private static final String OUTAGE_COVERAGE_QUESTION =
@@ -110,14 +116,16 @@ class DiagnosisQuestionPlannerTest {
         assertFalse(context.getCollectedSlots().containsKey("water_use_context"));
         assertFalse(context.getCollectedSlots().containsKey("water_use_correlation"));
         assertFalse(context.getCollectedSlots().containsKey("water_flow_context"));
+        assertFalse(context.getCollectedSlots().containsKey("water_source"));
         assertEquals("mentioned", context.getCollectedSlots().get("symptom_detail"));
-        assertEquals(WATER_USE_QUESTION, planner.planNextQuestion(context, List.of(hotWaterMatch())));
+        assertEquals(WATER_SOURCE_QUESTION, planner.planNextQuestion(context, List.of(hotWaterMatch())));
     }
 
     @Test
     void shortYesAnswerOnlyFillsThePendingSlot() {
         DiagnosisContext context = newContext();
         context.setEquipmentType("热水器");
+        context.getCollectedSlots().put("water_source", "central");
         planner.applyPendingAnswer(context, "是的", WATER_USE_QUESTION);
 
         assertEquals("yes", context.getCollectedSlots().get("water_use_context"));
@@ -125,6 +133,46 @@ class DiagnosisQuestionPlannerTest {
         assertFalse(context.getCollectedSlots().containsKey("water_flow_context"));
         assertFalse(context.getCollectedSlots().containsKey("already_tried"));
         assertEquals(WATER_USE_CORRELATION_QUESTION, planner.planNextQuestion(context, List.of(hotWaterMatch())));
+    }
+
+    @Test
+    void routerRedLightIsRecognizedAndGetsTargetedQuestions() {
+        String initialQuestion = "宿舍的路由器突然亮红灯了";
+        DiagnosisResult.Match routerMatch = new DiagnosisResult.Match();
+        routerMatch.setTitle("路由器指示灯亮红");
+        routerMatch.setQuestion("路由器亮红灯怎么办？");
+
+        DiagnosisContext context = newContext();
+        planner.updateContext(context, initialQuestion, List.of());
+
+        assertEquals("mentioned", context.getCollectedSlots().get("symptom_detail"));
+        assertEquals(ROUTER_INDICATOR_QUESTION,
+                planner.planNextQuestion(context, List.of(routerMatch)));
+
+        DiagnosisSession firstTurn = turn(initialQuestion, ROUTER_INDICATOR_QUESTION);
+        DiagnosisContext followUp = newContext();
+        planner.updateContext(followUp, "就是亮红灯啊", List.of(firstTurn));
+        planner.applyPendingAnswer(followUp, "就是亮红灯啊", ROUTER_INDICATOR_QUESTION);
+
+        assertEquals(ROUTER_SCOPE_QUESTION, planner.planNextQuestion(followUp, List.of(routerMatch)));
+    }
+
+    @Test
+    void electricWaterHeaterAliasUsesHotWaterFollowUps() {
+        DiagnosisContext context = newContext();
+        context.setEquipmentType("电热水器");
+
+        assertEquals(WATER_SOURCE_QUESTION, planner.planNextQuestion(context, List.of(hotWaterMatch())));
+    }
+
+    @Test
+    void waterSourceAnswerIsStoredAndSkipsTheSourceQuestion() {
+        DiagnosisContext context = newContext();
+        context.setEquipmentType("热水器");
+        planner.applyPendingAnswer(context, "楼里集中供应", WATER_SOURCE_QUESTION);
+
+        assertEquals("central", context.getCollectedSlots().get("water_source"));
+        assertEquals(WATER_USE_QUESTION, planner.planNextQuestion(context, List.of(hotWaterMatch())));
     }
 
     @Test
@@ -159,6 +207,7 @@ class DiagnosisQuestionPlannerTest {
                                              String followUpResponse) {
         DiagnosisSession firstTurn = turn(INITIAL_QUESTION, WATER_USE_QUESTION);
         DiagnosisContext context = newContext();
+        context.getCollectedSlots().put("water_source", "central");
         planner.updateContext(context, response, List.of(firstTurn));
 
         assertEquals(expectedQuestion, planner.planNextQuestion(context, List.of(hotWaterMatch())));
@@ -166,6 +215,7 @@ class DiagnosisQuestionPlannerTest {
 
         DiagnosisSession secondTurn = turn(response, expectedQuestion);
         DiagnosisContext nextContext = newContext();
+        nextContext.getCollectedSlots().put("water_source", "central");
         planner.updateContext(nextContext, followUpResponse, List.of(firstTurn, secondTurn));
 
         assertNotEquals(expectedQuestion, planner.planNextQuestion(nextContext, List.of(hotWaterMatch())));

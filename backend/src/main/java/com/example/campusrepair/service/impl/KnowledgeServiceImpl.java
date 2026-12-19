@@ -36,6 +36,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -286,11 +287,18 @@ public class KnowledgeServiceImpl implements KnowledgeService {
 
         DiagnosisResult result = new DiagnosisResult();
         // 统一走检索服务：非 hybrid 时它内部仍用内存向量 + LIKE，但会补上文档分块兜底
+        List<DiagnosisResult.Match> rawMatches = List.of();
+        String observedMode = null;
+        if (!nonRepairImage) {
+            rawMatches = knowledgeRetrievalService.search(diagnosisQuestion, userId, conversationId, null);
+            observedMode = knowledgeRetrievalService.consumeLastSearchMode();
+        }
         List<DiagnosisResult.Match> matches = nonRepairImage ? List.of()
-                : EvidenceRelevanceFilter.filter(diagnosisQuestion,
-                        knowledgeRetrievalService.search(diagnosisQuestion, userId, conversationId, null));
+                : EvidenceRelevanceFilter.filter(diagnosisQuestion, rawMatches);
         boolean vectorMode = matches.stream().anyMatch(m -> m.getSimilarity() != null);
+        String normalizedObserved = normalizeSearchMode(observedMode);
         String mode = nonRepairImage ? "IMAGE"
+                : normalizedObserved != null ? normalizedObserved
                 : (ragProperties.isHybridEnabled() ? "HYBRID" : (vectorMode ? "VECTOR" : "LIKE"));
         result.setSearchMode(mode);
         Double topSimilarity = matches.isEmpty() ? null : matches.get(0).getSimilarity();
@@ -627,6 +635,18 @@ public class KnowledgeServiceImpl implements KnowledgeService {
             log.warn("结构化字段反序列化失败，已忽略: {}", e.getMessage());
             return List.of();
         }
+    }
+
+    /** 将检索服务实际执行的内部模式归一为前端可识别的四种模式。 */
+    private String normalizeSearchMode(String mode) {
+        if (mode == null) return null;
+        String upper = mode.trim().toUpperCase(Locale.ROOT);
+        if (upper.isEmpty()) return null;
+        if ("EMPTY".equals(upper) || "NONE".equals(upper)) return "EMPTY";
+        if (upper.startsWith("HYBRID")) return "HYBRID";
+        if (upper.startsWith("VECTOR") || upper.startsWith("CHROMA")) return "VECTOR";
+        if (upper.startsWith("LIKE") || upper.startsWith("FALLBACK_LEGACY")) return "LIKE";
+        return null;
     }
 
     private String confidenceLevel(Double topSimilarity, boolean noMatch) {

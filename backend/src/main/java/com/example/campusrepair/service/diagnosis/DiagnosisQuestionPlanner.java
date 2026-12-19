@@ -15,10 +15,16 @@ public class DiagnosisQuestionPlanner {
 
     private static final String WATER_USE_QUESTION =
             "水温忽冷忽热时，宿舍里是否也有人同时在用其他水龙头？";
+    private static final String WATER_SOURCE_QUESTION =
+            "你们洗澡用的热水是楼里集中供应，还是单独的热水器（电热水器、燃气热水器或太阳能热水器）？";
     private static final String WATER_USE_CORRELATION_QUESTION =
             "这种情况是否只在别人用水时出现？";
     private static final String WATER_FLOW_QUESTION =
             "水温变化时，花洒出水量也会跟着忽大忽小吗？";
+    private static final String ROUTER_INDICATOR_QUESTION =
+            "红灯旁边标的是什么（比如 Internet、WAN 或 LOS）？";
+    private static final String ROUTER_SCOPE_QUESTION =
+            "现在是宿舍里所有设备都连不上网，还是只有个别设备？";
     private static final String OUTAGE_SCOPE_QUESTION =
             "除你们寝室外，楼道或其他寝室也停电了吗？";
     private static final String OUTAGE_COVERAGE_QUESTION =
@@ -31,15 +37,28 @@ public class DiagnosisQuestionPlanner {
             new SlotRule("power", "设备现在还有通电/有反应吗？",
                     List.of("通电", "没电", "断电", "电源", "指示灯", "亮", "不亮", "没反应"),
                     List.of("有反应", "没有反应", "不确定")),
-            new SlotRule("symptom_detail", "具体是什么现象？比如完全不工作、异响、漏水、闪烁或显示异常。",
-                    List.of("不工作", "都用不了", "无法使用", "异响", "漏水", "闪烁", "异常", "报错",
+            new SlotRule("symptom_detail", "能再描述一下具体表现吗？",
+                    List.of("不工作", "都用不了", "无法使用", "异响", "漏水", "闪烁", "红灯", "红色灯",
+                            "亮红", "异常", "报错",
                             "不制冷", "不加热", "断网", "忽冷忽热", "忽上忽下", "忽高忽低",
                             "一会烫", "一会凉", "堵", "打不开", "关不上", "不出水",
                             "拧不动", "松动", "松垮", "耷拉", "卡住", "脱开", "脱落", "错位", "崩", "断了"),
                     List.of("完全无法使用", "有异常声音或气味", "其他，请直接描述")),
+            new SlotRule("router_indicator", ROUTER_INDICATOR_QUESTION,
+                    List.of("los", "pon", "wan", "internet", "光信号灯", "网络灯", "电源灯"),
+                    List.of("LOS/光信号灯", "WAN/Internet 灯", "看不清或其他指示灯")),
+            new SlotRule("router_scope", ROUTER_SCOPE_QUESTION,
+                    List.of("所有设备都连不上", "全宿舍都连不上", "大家都连不上", "只有一台设备",
+                            "只有我的设备", "个别设备连不上"),
+                    List.of("所有设备都连不上", "只有个别设备连不上", "不确定")),
             new SlotRule("already_tried", "你之前尝试过什么处理吗？没有尝试过也可以直接告诉我。",
                     List.of("试过", "尝试过", "没尝试", "未尝试", "重启", "清洁", "检查", "换了", "按了", "拔了"),
                     List.of("还没尝试", "试过但没改善", "其他处理")),
+            new SlotRule("water_source", WATER_SOURCE_QUESTION,
+                    List.of("集中供水", "集中热水", "集中供应", "电热水器", "燃气热水器",
+                            "太阳能热水器", "太阳能", "空气能热水器",
+                            "独立热水器", "单独的热水器", "即热式热水器"),
+                    List.of("楼里集中供应", "电热水器", "燃气热水器", "太阳能热水器", "不清楚")),
             new SlotRule("water_use_context", WATER_USE_QUESTION,
                     List.of("同时用水", "其他水龙头", "有人用水", "用水高峰"),
                     List.of("有人同时用水", "没有同时用水", "不确定")),
@@ -70,6 +89,7 @@ public class DiagnosisQuestionPlanner {
         if (waterUseAnswer != null) {
             ctx.getCollectedSlots().put("water_use_context", waterUseAnswer);
         }
+
         for (SlotRule rule : SLOT_RULES) {
             if (ctx.getCollectedSlots().containsKey(rule.slot)) continue;
             if (wasAskedInLatestAnswer(rule.question, history)
@@ -88,7 +108,13 @@ public class DiagnosisQuestionPlanner {
             }
             for (String kw : rule.keywords) {
                 if (allText.contains(kw.toLowerCase())) {
-                    ctx.getCollectedSlots().put(rule.slot, "mentioned");
+                    String classified = null;
+                    if ("already_tried".equals(rule.slot)) {
+                        classified = classifyTried(normalize(allText));
+                    } else if ("water_source".equals(rule.slot)) {
+                        classified = classifyWaterSource(normalize(allText));
+                    }
+                    ctx.getCollectedSlots().put(rule.slot, classified != null ? classified : "mentioned");
                     break;
                 }
             }
@@ -98,6 +124,37 @@ public class DiagnosisQuestionPlanner {
             String fromQuestion = detectEquipment(question == null ? "" : question.toLowerCase());
             ctx.setEquipmentType(fromQuestion != null ? fromQuestion : detectEquipment(allText));
         }
+        ctx.setEquipmentType(normalizeEquipmentType(ctx.getEquipmentType()));
+        if ("路由器".equals(ctx.getEquipmentType())
+                && containsAny(normalize(allText), "红灯", "红色灯", "亮红", "闪红")) {
+            ctx.getCollectedSlots().put("router_red_light", "mentioned");
+        }
+    }
+
+    private String classifyWaterSource(String answer) {
+        if (containsAny(answer, "不确定", "不知道", "不清楚", "说不清")) return "unknown";
+        if (containsAny(answer, "集中")) return "central";
+        if (containsAny(answer, "燃气")) return "gas";
+        if (containsAny(answer, "太阳能", "太阳")) return "solar";
+        if (containsAny(answer, "空气能")) return "heat_pump";
+        if (containsAny(answer, "电热", "电的", "插电")) return "electric";
+        if (containsAny(answer, "独立", "单独", "房间", "浴室")) return "individual";
+        return null;
+    }
+
+    private String classifyRouterIndicator(String answer) {
+        if (containsAny(answer, "不确定", "不知道", "不清楚", "看不清")) return "unknown";
+        if (containsAny(answer, "los", "pon", "wan", "internet", "光信号", "网络灯", "电源灯")) {
+            return "identified";
+        }
+        return null;
+    }
+
+    private String classifyRouterScope(String answer) {
+        if (containsAny(answer, "不确定", "不知道", "不清楚")) return "unknown";
+        if (containsAny(answer, "所有设备", "全宿舍", "大家都", "所有人都")) return "all";
+        if (containsAny(answer, "只有一台", "只有我的", "个别设备", "部分设备")) return "some";
+        return null;
     }
 
     public void applyPendingAnswer(DiagnosisContext ctx, String answer, String pendingQuestion) {
@@ -174,6 +231,9 @@ public class DiagnosisQuestionPlanner {
         if (classifyAnswer(slot, normalized) != null) {
             return true;
         }
+        if ("router_indicator".equals(slot)) {
+            return isFreeDescription(normalized);
+        }
         if ("symptom_detail".equals(slot)) {
             return isFreeDescription(normalized);
         }
@@ -241,17 +301,32 @@ public class DiagnosisQuestionPlanner {
             return planPowerOutageQuestions(ctx);
         }
 
+        if (isRouterRedLightIssue(ctx, matches)) {
+            if (!ctx.getCollectedSlots().containsKey("router_indicator")) {
+                return setPendingQuestion(ctx, ROUTER_INDICATOR_QUESTION);
+            }
+            if (!ctx.getCollectedSlots().containsKey("router_scope")) {
+                return setPendingQuestion(ctx, ROUTER_SCOPE_QUESTION);
+            }
+        }
+
         if (isHotWaterTemperatureIssue(ctx, matches)) {
+            if (!ctx.getCollectedSlots().containsKey("water_source")
+                    && !ctx.getAskedSlots().contains("water_source")) {
+                return setPendingQuestion(ctx, WATER_SOURCE_QUESTION);
+            }
             String waterUseAnswer = ctx.getCollectedSlots().get("water_use_context");
-            if (waterUseAnswer == null) {
+            if (waterUseAnswer == null && !ctx.getAskedSlots().contains("water_use_context")) {
                 return setPendingQuestion(ctx, WATER_USE_QUESTION);
             }
             if ("yes".equals(waterUseAnswer)
-                    && !ctx.getCollectedSlots().containsKey("water_use_correlation")) {
+                    && !ctx.getCollectedSlots().containsKey("water_use_correlation")
+                    && !ctx.getAskedSlots().contains("water_use_correlation")) {
                 return setPendingQuestion(ctx, WATER_USE_CORRELATION_QUESTION);
             }
             if (!"yes".equals(waterUseAnswer)
-                    && !ctx.getCollectedSlots().containsKey("water_flow_context")) {
+                    && !ctx.getCollectedSlots().containsKey("water_flow_context")
+                    && !ctx.getAskedSlots().contains("water_flow_context")) {
                 return setPendingQuestion(ctx, WATER_FLOW_QUESTION);
             }
         }
@@ -304,12 +379,39 @@ public class DiagnosisQuestionPlanner {
         if (text == null || text.isBlank()) {
             return null;
         }
-        return detectEquipment(text.toLowerCase());
+        return normalizeEquipmentType(detectEquipment(text.toLowerCase()));
+    }
+
+    public String normalizeEquipmentType(String equipmentType) {
+        if (equipmentType == null || equipmentType.isBlank()) {
+            return null;
+        }
+        String normalized = equipmentType.trim();
+        if (normalized.contains("热水器")
+                || "电热".equals(normalized)
+                || "电热水".equals(normalized)
+                || "燃热".equals(normalized)
+                || "燃气热水".equals(normalized)
+                || "太阳能热水".equals(normalized)
+                || "空气能热水".equals(normalized)) {
+            return "热水器";
+        }
+        return normalized;
     }
 
     /** 暴露槽位识别，供引擎恢复“上一轮问过的槽位”使用。 */
     public String slotForQuestionText(String question) {
         return slotForQuestion(question);
+    }
+
+    /** 用户这句话是否明确表示“还没尝试/没试过”。 */
+    public boolean isNotTriedAnswer(String answer) {
+        return "not_tried".equals(classifyTried(normalize(answer)));
+    }
+
+    /** 上一轮追问是否在问“之前尝试过哪些处理”。 */
+    public boolean isAttemptQuestion(String question) {
+        return "already_tried".equals(slotForQuestion(question));
     }
 
     private String setPendingQuestion(DiagnosisContext ctx, String question) {
@@ -381,6 +483,9 @@ public class DiagnosisQuestionPlanner {
     private String classifyAnswer(String slot, String answer) {
         String normalized = normalize(answer);
         return switch (slot) {
+            case "water_source" -> classifyWaterSource(normalized);
+            case "router_indicator" -> classifyRouterIndicator(normalized);
+            case "router_scope" -> classifyRouterScope(normalized);
             case "water_use_context" -> classifyWaterUseAnswer(answer);
             case "water_use_correlation" -> classifyYesNo(normalized,
                     List.of("其他时间也会", "没人在用水时也", "不只在别人用水时"),
@@ -513,15 +618,33 @@ public class DiagnosisQuestionPlanner {
     }
 
     private boolean isHotWaterTemperatureIssue(DiagnosisContext ctx, List<DiagnosisResult.Match> matches) {
-        if (!"热水器".equals(ctx.getEquipmentType())) {
+        if (matches == null || matches.isEmpty()) {
             return false;
         }
-        DiagnosisResult.Match top = matches.get(0);
-        String evidence = ((top.getTitle() == null ? "" : top.getTitle()) + " "
-                + (top.getQuestion() == null ? "" : top.getQuestion())).toLowerCase();
-        return List.of("水温", "忽冷忽热", "冷热", "一会烫", "一会凉")
-                .stream()
-                .anyMatch(evidence::contains);
+        List<String> evidenceTexts = matches.stream().filter(Objects::nonNull).limit(3)
+                .map(match -> normalize((match.getTitle() == null ? "" : match.getTitle()) + " "
+                        + (match.getQuestion() == null ? "" : match.getQuestion())))
+                .toList();
+        boolean temperatureEvidence = evidenceTexts.stream()
+                .anyMatch(evidence -> containsAny(evidence, "水温", "忽冷忽热", "冷热", "一会烫", "一会凉", "忽上忽下"));
+        if (!temperatureEvidence) {
+            return false;
+        }
+        return "热水器".equals(normalizeEquipmentType(ctx.getEquipmentType()))
+                || evidenceTexts.stream().anyMatch(evidence -> evidence.contains("热水器"));
+    }
+
+    private boolean isRouterRedLightIssue(DiagnosisContext ctx, List<DiagnosisResult.Match> matches) {
+        if (!"路由器".equals(normalizeEquipmentType(ctx.getEquipmentType()))) {
+            return false;
+        }
+        if (ctx.getCollectedSlots().containsKey("router_red_light")) {
+            return true;
+        }
+        return matches != null && matches.stream().filter(Objects::nonNull).limit(3)
+                .map(match -> normalize((match.getTitle() == null ? "" : match.getTitle()) + " "
+                        + (match.getQuestion() == null ? "" : match.getQuestion())))
+                .anyMatch(evidence -> containsAny(evidence, "红灯", "红色灯", "亮红", "闪红"));
     }
 
     private String collectText(String question, List<DiagnosisSession> history) {
@@ -551,6 +674,10 @@ public class DiagnosisQuestionPlanner {
         map.put("供电", List.of("停电", "断电", "寝室没电", "宿舍没电", "跳闸", "电闸", "空开", "空气开关"));
         for (Map.Entry<String, List<String>> e : map.entrySet()) {
             for (String kw : e.getValue()) {
+                if ("灯".equals(kw)
+                        && containsAny(text, "红灯", "红色灯", "亮红", "闪红")) {
+                    continue;
+                }
                 if (text.contains(kw)) return e.getKey();
             }
         }

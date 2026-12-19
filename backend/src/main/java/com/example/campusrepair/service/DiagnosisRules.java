@@ -122,6 +122,16 @@ public final class DiagnosisRules {
 
     /** 是否自然语言反馈"试过且无效"（不等同于普通追问） */
     public static boolean isTriedAndFailed(String question) {
+        if (question == null || question.isBlank()) {
+            return false;
+        }
+        boolean explicitNotTried = containsAny(question, List.of("没试过", "还没试", "没有试",
+                "没试", "没尝试", "没有尝试", "还没尝试", "没尝试过",
+                "没有尝试过", "尚未尝试", "未尝试"));
+        boolean positiveTried = containsAny(question, List.of("试过", "试了", "已经试", "已试"));
+        if (explicitNotTried && !positiveTried) {
+            return false;
+        }
         return containsAny(question, TRIED_FAILED_WORDS);
     }
 

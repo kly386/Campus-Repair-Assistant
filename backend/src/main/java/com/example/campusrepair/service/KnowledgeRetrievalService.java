@@ -40,19 +40,34 @@ public class KnowledgeRetrievalService {
     private final KnowledgeDocumentBuilder documentBuilder;
     private final DocumentChunkSearchService documentChunkSearchService;
 
+    /** 记录同一线程本次 search 实际使用的检索模式，供上层结果组装读取。 */
+    private static final ThreadLocal<String> LAST_SEARCH_MODE = new ThreadLocal<>();
+
+    /** 读取并清理最近一次 search 的检索模式（调用方必须与 search 在同一线程）。 */
+    public String consumeLastSearchMode() {
+        String mode = LAST_SEARCH_MODE.get();
+        LAST_SEARCH_MODE.remove();
+        return mode;
+    }
+
     public List<DiagnosisResult.Match> search(String question) {
         return search(question, null, null, null);
     }
 
     public List<DiagnosisResult.Match> search(String question, Long userId, String conversationId, Long diagnosisSessionId) {
         long start = System.currentTimeMillis();
+        LAST_SEARCH_MODE.remove();
         String q = question == null ? "" : question.trim();
-        if (q.isEmpty()) return List.of();
+        if (q.isEmpty()) {
+            LAST_SEARCH_MODE.set("EMPTY");
+            return List.of();
+        }
         if (!ragProperties.isHybridEnabled()) {
             List<DiagnosisResult.Match> knowledgeMatches = knowledgeVectorCache.search(q);
             List<DiagnosisResult.Match> matches = alignEquipment(
                     mergeLegacyMatches(knowledgeMatches, documentFallbackMatches(q)), q);
             String mode = detectMode(matches);
+            LAST_SEARCH_MODE.set(mode);
             logSafe(buildLog(userId, conversationId, diagnosisSessionId, q, mode, 3,
                     List.of(), toHitMaps(matches, mode), toHitMaps(matches, mode), List.of(), toHitMaps(matches, "FINAL"),
                     null, elapsed(start), null));
@@ -94,6 +109,7 @@ public class KnowledgeRetrievalService {
                     && knowledgeBm25Hits.isEmpty() && documentVectorHits.isEmpty()
                     && documentBm25Hits.isEmpty() && documentLikeHits.isEmpty()) {
                 List<DiagnosisResult.Match> fallbackMatches = alignEquipment(knowledgeVectorCache.search(q), q);
+                LAST_SEARCH_MODE.set(fallbackMatches.isEmpty() ? "EMPTY" : "LIKE");
                 logSafe(buildLog(userId, conversationId, diagnosisSessionId, q, "LIKE", 3,
                         List.of(), toHitMaps(fallbackMatches, "LIKE"), toHitMaps(fallbackMatches, "LIKE"), List.of(),
                         toHitMaps(fallbackMatches, "LIKE"), null, elapsed(start), null));
@@ -106,6 +122,7 @@ public class KnowledgeRetrievalService {
             List<DiagnosisResult.Match> ordered = alignEquipment(
                     reranked.stream().map(this::toMatch).toList(), q);
             List<DiagnosisResult.Match> matches = diversify(ordered, ragProperties.getFinalTopK());
+            LAST_SEARCH_MODE.set(matches.isEmpty() ? "EMPTY" : mode);
             Double topScore = fused.isEmpty() ? null : fused.get(0).score();
             logSafe(buildLog(userId, conversationId, diagnosisSessionId, q, mode, ragProperties.getFinalTopK(),
                     toDocMaps(concat(knowledgeBm25Hits, documentBm25Hits)),
@@ -118,6 +135,7 @@ public class KnowledgeRetrievalService {
             log.warn("Hybrid retrieval failed, fallback to legacy search: {}", e.getMessage());
             List<DiagnosisResult.Match> matches = alignEquipment(knowledgeVectorCache.search(q), q);
             String mode = detectMode(matches);
+            LAST_SEARCH_MODE.set(mode);
             logSafe(buildLog(userId, conversationId, diagnosisSessionId, q, "FALLBACK_LEGACY", 3,
                     List.of(), toHitMaps(matches, mode), toHitMaps(matches, mode), List.of(), toHitMaps(matches, "FINAL"),
                     null, elapsed(start), e.getMessage()));

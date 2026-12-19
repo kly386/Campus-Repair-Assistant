@@ -67,28 +67,22 @@
         <div class="hero-icon"><el-icon><ChatDotRound /></el-icon></div>
         <div class="head-text">
           <h2>维修助手</h2>
-          <p class="subtitle">
-            描述你遇到的问题，AI 会结合知识库给出排查建议；信息不足时会先追问关键问题，你也可以直接转报修。
-          </p>
+          <p class="subtitle">描述设备问题，AI 将结合知识库提供排查建议；复杂问题可继续追问或转报修。</p>
         </div>
       </div>
-      <div class="head-context">
-        <span class="context-pill"><el-icon><ChatDotRound /></el-icon> 智能排查 · 知识库辅助</span>
-      </div>
-    </div>
-
-    <div class="status-row">
-      <span class="conn-badge" :class="wsStatus">
-        <i class="dot" />{{ connText }}
-      </span>
-      <div v-if="stats.feedback" class="stats-chip">
-        <span>已分析 <b>{{ stats.total }}</b> 次</span>
-        <el-divider direction="vertical" />
-        <span>参考解决率 <b>{{ stats.solvedRate }}%</b></span>
-        <template v-if="stats.aborted">
+      <div class="status-row">
+        <span class="conn-badge" :class="wsStatus">
+          <i class="dot" />{{ connText }}
+        </span>
+        <div v-if="stats.feedback" class="stats-chip">
+          <span>分析 <b>{{ stats.total }}</b></span>
           <el-divider direction="vertical" />
-          <span>手动中止 {{ stats.aborted }}</span>
-        </template>
+          <span>解决率 <b>{{ stats.solvedRate }}%</b></span>
+          <template v-if="stats.aborted">
+            <el-divider direction="vertical" />
+            <span>中止 {{ stats.aborted }}</span>
+          </template>
+        </div>
       </div>
     </div>
 
@@ -170,10 +164,11 @@
               >
                 <span>参考了 {{ msg.matches.length }} 条知识库内容{{ msg.showRefs ? '（收起）' : '（展开）' }}</span>
                 <el-tag
+                  v-if="searchModeLabel(msg.searchMode)"
                   size="small"
                   type="success"
                 >
-                  {{ msg.searchMode === 'VECTOR' ? '向量检索' : (msg.searchMode === 'HYBRID' ? '混合检索' : '关键词检索') }}
+                  {{ searchModeLabel(msg.searchMode) }}
                 </el-tag>
               </div>
               <div
@@ -700,6 +695,7 @@ async function loadConversation(c) {
           text: m.content || (m.status === 'ABORTED' ? '（已中止）' : ''),
           done: m.status === 'COMPLETED',
           aborted: m.status === 'ABORTED',
+          searchMode: structured?.searchMode || '',
           matches: Array.isArray(citations) ? citations : [],
           showRefs: false,
           feedback: null,
@@ -769,6 +765,17 @@ function scrollBottom() {
       chatAreaRef.value.scrollTop = chatAreaRef.value.scrollHeight;
     }
   });
+}
+
+function searchModeLabel(mode) {
+  const m = String(mode || '').trim().toUpperCase();
+  if (!m) {return '';}
+  if (m === 'EMPTY') {return '未命中检索';}
+  if (m === 'IMAGE') {return '图片识别';}
+  if (m === 'LIKE' || m === 'KEYWORD') {return '关键词检索';}
+  if (m.startsWith('HYBRID')) {return '混合检索';}
+  if (m.startsWith('VECTOR') || m.startsWith('CHROMA')) {return '向量检索';}
+  return '';
 }
 
 /** 局域网 HTTP 不是安全上下文时 crypto.randomUUID 可能不可用，必须有 fallback */
@@ -871,6 +878,7 @@ function handleEvent(type, data, msg) {
     msg.text = data.answer || msg.text;
     msg.degraded = !!data.degraded;
     msg.closed = !!data.closed;
+    msg.searchMode = data.searchMode || msg.searchMode || '';
     msg.suggestions = data.suggestions || [];
     // 报修接力字段
     msg.categoryId = data.categoryId || null;
@@ -998,6 +1006,7 @@ async function ask(text) {
     streaming: false,
     done: false,
     feedbackDone: false,
+    searchMode: '',
     matches: [],
     suggestions: [],
     showRefs: false,
@@ -1161,6 +1170,7 @@ function fallbackSync(q, msg, attachmentIds = null) {
       if (resp.data?.code !== 200) {throw new Error(resp.data?.message || '提问失败');}
       const data = resp.data.data;
       msg.text = data.answer || '';
+      msg.searchMode = data.searchMode || msg.searchMode || '';
       msg.matches = data.matches || [];
       msg.sessionId = data.sessionId;
       msg.categoryId = data.categoryId || null;
@@ -1278,7 +1288,7 @@ function goRepair(msg) {
   display: flex;
   width: 100%;
   min-width: 0;
-  height: calc(100dvh - 118px);
+  height: calc(100dvh - 104px);
   min-height: 0;
   background: #fff;
   color: var(--ink);
@@ -1349,31 +1359,30 @@ function goRepair(msg) {
   min-width: 0;
   min-height: 0;
   height: 100%;
-  padding: clamp(16px, 2vw, 26px);
-  overflow-y: auto;
+  padding: 18px clamp(16px, 1.8vw, 24px) 16px;
+  overflow: hidden;
   overscroll-behavior: contain;
   background: #fff;
 }
 .diagnosis-main::-webkit-scrollbar { width: 6px; }
 .diagnosis-main::-webkit-scrollbar-thumb { border-radius: 8px; background: #d8e8f6; }
-.page-head { display: flex; align-items: center; justify-content: space-between; flex: 0 0 auto; flex-wrap: wrap; gap: 18px; padding: 2px 0 17px; border-bottom: 1px solid #edf4fa; }
+.page-head { display: flex; align-items: center; justify-content: space-between; flex: 0 0 auto; flex-wrap: nowrap; gap: 14px; padding: 0 0 12px; border-bottom: 1px solid #edf4fa; }
 .head-left { display: flex; align-items: center; gap: 13px; min-width: 0; }
 .hero-icon { display: grid; place-items: center; flex: 0 0 44px; width: 44px; height: 44px; border-radius: 13px; color: #fff; font-size: 21px; background: linear-gradient(135deg, #4a9ce9, #5fc3bd); box-shadow: 0 6px 16px rgba(74, 156, 233, .22); }
 .head-text { min-width: 0; }
 .head-text h2 { margin: 0 0 5px; color: #24445f; font-size: clamp(19px, 2vw, 23px); font-weight: 700; }
 .subtitle { max-width: 720px; margin: 0; color: #8ca3b6; font-size: 12px; line-height: 1.7; }
-.head-context { flex: 0 0 auto; }
-.context-pill { display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; border: 1px solid #dfeefa; border-radius: 999px; background: #f6fbff; color: #64809a; font-size: 11px; white-space: nowrap; }
-.status-row { display: flex; align-items: center; justify-content: space-between; flex: 0 0 auto; flex-wrap: wrap; gap: 10px; margin: 13px 0; }
+.head-context { display: none; }
+.status-row { display: flex; align-items: center; justify-content: flex-end; flex: 0 0 auto; flex-wrap: nowrap; gap: 8px; margin: 0; }
 .conn-badge { display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px; border: 1px solid transparent; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; }
 .conn-badge .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .conn-badge.connected { color: #34845d; background: #edf7f0; border-color: #dcefe2; }
 .conn-badge.connecting { color: #a8752d; background: #fbf5e9; border-color: #f2e8d2; }
 .conn-badge.fallback { color: #6f869c; background: #f1f7fd; border-color: #e1edf8; }
-.stats-chip { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; padding: 7px 11px; border: 1px solid var(--line); border-radius: 9px; background: #fff; color: #6d88a0; font-size: 11px; }
+.stats-chip { display: flex; align-items: center; flex-wrap: nowrap; gap: 3px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 9px; background: #fff; color: #6d88a0; font-size: 10px; white-space: nowrap; }
 .stats-chip b { color: var(--accent); }
 .stats-chip :deep(.el-divider--vertical) { margin: 0 7px; }
-.chat-card { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 280px; overflow: hidden; border: 1px solid #e6f0f8; border-radius: 15px; background: #fff; box-shadow: 0 4px 18px rgba(88, 133, 170, .05); }
+.chat-card { display: flex; flex: 1 1 0; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border: 1px solid #e6f0f8; border-radius: 15px; background: #fff; box-shadow: 0 4px 18px rgba(88, 133, 170, .05); }
 .chat-card :deep(.el-card__body) { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 0; }
 .chat-area { flex: 1 1 auto; height: auto; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: clamp(16px, 2vw, 26px); background: #f7fbff; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .chat-area::-webkit-scrollbar { width: 6px; }
@@ -1411,17 +1420,17 @@ function goRepair(msg) {
 .suggest-chip { max-width: 100%; padding: 6px 12px; border: 1px solid #d3e8fa; border-radius: 999px; background: #eef6ff; color: #2f7fc8; font-size: 12px; line-height: 1.5; cursor: pointer; }
 .feedback-area { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 11px; color: #6d88a0; font-size: 12px; }
 .feedback-done { margin-top: 8px; color: #438a65; font-size: 12px; }
-.composer { flex: 0 0 auto; padding: 14px clamp(12px, 2vw, 22px) 16px; border-top: 1px solid #edf4fa; background: #fff; }
-.hot-questions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-bottom: 11px; }
-.hot-label { margin-right: 2px; color: #8498ab; font-size: 11px; font-weight: 600; }
-.hot-chip { max-width: 100%; padding: 6px 10px; border: 1px solid #e6f0f8; border-radius: 999px; background: #f8fcff; color: #5d7890; font-size: 11px; line-height: 1.5; cursor: pointer; }
+.composer { flex: 0 0 auto; padding: 9px clamp(12px, 1.6vw, 18px) 11px; border-top: 1px solid #edf4fa; background: #fff; }
+.hot-questions { display: flex; align-items: center; flex-wrap: nowrap; gap: 7px; margin-bottom: 8px; overflow-x: auto; overflow-y: hidden; padding: 1px 0 4px; scrollbar-width: thin; }
+.hot-label { flex: 0 0 auto; margin-right: 2px; color: #8498ab; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.hot-chip { flex: 0 0 auto; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 6px 10px; border: 1px solid #e6f0f8; border-radius: 999px; background: #f8fcff; color: #5d7890; font-size: 11px; line-height: 1.5; cursor: pointer; }
 .hot-chip:hover:not(:disabled) { border-color: #b9d9f3; background: #eef6ff; color: #2f7fc8; }
 .hot-chip:disabled { opacity: .55; cursor: not-allowed; }
 .pending-attachments { display: flex; flex-wrap: wrap; gap: 9px; margin-bottom: 10px; }
 .pending-item { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 6px; border: 1px solid #e4effa; border-radius: 9px; background: #f7fbff; }
 .pending-item :deep(.el-tag) { max-width: min(240px, 55vw); overflow: hidden; }
 .pending-thumb { width: 46px; height: 46px; flex: 0 0 46px; object-fit: cover; border-radius: 7px; border: 1px solid #dbe9f5; cursor: pointer; }
-.input-area { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0; padding: 6px; border: 1px solid #dfeaf4; border-radius: 13px; background: #f9fcff; }
+.input-area { display: flex; align-items: center; flex-wrap: nowrap; gap: 7px; min-width: 0; padding: 5px; border: 1px solid #dfeaf4; border-radius: 13px; background: #f9fcff; }
 .input-area:focus-within { border-color: #a8ccef; box-shadow: 0 0 0 3px rgba(47, 127, 200, .08); }
 .input-area :deep(.el-button + .el-button) { margin-left: 0; }
 .tool-btn { height: 39px; padding: 0 11px; border-radius: 9px; font-size: 12px; flex: 0 0 auto; }
@@ -1444,16 +1453,17 @@ function goRepair(msg) {
 }
 /* 空间不够时把输入框单独放一行，图片/语音和发送放下一行，保证发送按钮始终可见 */
 @media (max-width: 1080px) {
-  .composer-input { order: -1; flex: 1 1 100%; width: 100%; min-width: 0; }
-  .send-btn, .stop-btn { margin-left: auto; }
+  .composer-input { order: 0; flex: 1 1 120px; width: auto; min-width: 0; }
+  .send-btn, .stop-btn { margin-left: 0; }
 }
 @media (max-width: 1050px) {
-  .head-context { display: none; }
+  .page-head { align-items: flex-start; }
+  .status-row { flex-wrap: wrap; justify-content: flex-end; }
   .hot-questions { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 3px; }
   .hot-label, .hot-chip { flex: 0 0 auto; }
 }
 @media (max-width: 760px) {
-  .diagnosis-layout { height: calc(100dvh - 118px); min-height: 0; border-radius: 12px; }
+  .diagnosis-layout { height: calc(100dvh - 104px); min-height: 0; border-radius: 12px; }
   .conversation-sidebar { flex-basis: 62px; width: 62px; align-items: center; padding: 14px 8px; }
   .diagnosis-layout:not(.sidebar-collapsed) .conversation-sidebar { flex-basis: 230px; width: 230px; align-items: stretch; }
   .diagnosis-main { padding: 13px; }
