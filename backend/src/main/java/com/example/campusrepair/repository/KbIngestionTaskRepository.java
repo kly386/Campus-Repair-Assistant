@@ -18,6 +18,10 @@ public interface KbIngestionTaskRepository extends JpaRepository<KbIngestionTask
 
     Optional<KbIngestionTask> findFirstByDocumentIdAndTaskStatusOrderByIdDesc(Long documentId, String taskStatus);
 
+    List<KbIngestionTask> findByDocumentIdAndTaskStatusOrderByIdDesc(Long documentId, String taskStatus);
+
+    long deleteByDocumentId(Long documentId);
+
     Optional<KbIngestionTask> findByIdempotencyKey(String idempotencyKey);
 
     List<KbIngestionTask> findByTaskStatusOrderByIdAsc(String taskStatus);

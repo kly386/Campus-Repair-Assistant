@@ -133,11 +133,36 @@ public class KnowledgeDocumentController {
     }
 
     /** 停用文档（检索不可见），并尝试清理向量；清理失败不影响可见性 */
-    @DeleteMapping("/{id}")
+    @PostMapping("/{id}/offline")
     @RequirePermission("knowledge:manage")
     public ApiResponse<Void> offline(@PathVariable Long id) {
         documentService.offline(id);
         indexService.removeDocumentVectors(id);
         return ApiResponse.success("文档已停用", null);
+    }
+
+    /** 重新启用文档并重建索引 */
+    @PostMapping("/{id}/enable")
+    @RequirePermission("knowledge:manage")
+    public ApiResponse<KbDocument> enable(@PathVariable Long id) {
+        KbDocument document = documentService.enable(id);
+        indexService.retryIndex(id);
+        return ApiResponse.success("已提交启用，正在重建索引", document);
+    }
+
+    /** 显式重试失败索引 */
+    @PostMapping("/{id}/index/retry")
+    @RequirePermission("knowledge:manage")
+    public ApiResponse<Void> retryIndex(@PathVariable Long id) {
+        indexService.retryIndex(id);
+        return ApiResponse.success("已提交索引重试", null);
+    }
+
+    /** 永久删除文档、分块、原始文件和派生向量 */
+    @DeleteMapping("/{id}")
+    @RequirePermission("knowledge:manage")
+    public ApiResponse<Void> delete(@PathVariable Long id) {
+        documentService.delete(id);
+        return ApiResponse.success("文档已永久删除", null);
     }
 }

@@ -20,7 +20,21 @@ const routes = [
   { path: '/login', name: 'Login', component: () => import('../views/Login.vue'), meta: { public: true } },
   { path: '/register', name: 'Register', component: () => import('../views/Register.vue'), meta: { public: true } },
   { path: '/forgot-password', name: 'ForgotPassword', component: () => import('../views/ForgotPassword.vue'), meta: { public: true } },
-  { path: '/', name: 'Layout', component: Layout, meta: { requiresAuth: true } },
+  {
+    path: '/',
+    name: 'Layout',
+    component: Layout,
+    meta: { requiresAuth: true },
+    children: [
+      // 文档知识库为静态子路由：不进菜单 SQL，从知识库页面入口进入
+      {
+        path: 'knowledge/documents',
+        name: 'KnowledgeDocuments',
+        component: () => import('../views/KnowledgeDocuments.vue'),
+        meta: { permission: 'knowledge:manage', title: '文档知识库', requiresAuth: true }
+      }
+    ]
+  },
   { path: '/403', name: 'Forbidden', component: Forbidden, meta: { requiresAuth: true } },
   { path: '/:pathMatch(.*)*', name: 'NotFound', component: Forbidden }
 ];

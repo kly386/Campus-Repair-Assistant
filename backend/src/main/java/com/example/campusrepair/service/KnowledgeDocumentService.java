@@ -23,4 +23,10 @@ public interface KnowledgeDocumentService {
 
     /** 停用文档：状态置 OFFLINE，关联分块置 INACTIVE（检索不可见） */
     void offline(Long id);
+
+    /** 重新启用文档：校验可发布分块并进入索引流程 */
+    KbDocument enable(Long id);
+
+    /** 永久删除已停用文档及其原始文件、分块与派生向量 */
+    void delete(Long id);
 }

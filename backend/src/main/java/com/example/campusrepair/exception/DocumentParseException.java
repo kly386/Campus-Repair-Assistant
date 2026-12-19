@@ -7,7 +7,7 @@ package com.example.campusrepair.exception;
  */
 public class DocumentParseException extends RuntimeException {
 
-    /** 扫描件（无文本层），V1 不处理，留给 V3 OCR */
+    /** 页面无有效文本，可能是扫描件或 OCR 处理失败 */
     public static final String CODE_SCANNED = "SCANNED";
 
     private final String code;

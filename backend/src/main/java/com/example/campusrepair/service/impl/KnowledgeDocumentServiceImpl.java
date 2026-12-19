@@ -4,9 +4,11 @@ import com.example.campusrepair.config.MinioProperties;
 import com.example.campusrepair.entity.KbDocument;
 import com.example.campusrepair.entity.KbDocumentChunk;
 import com.example.campusrepair.entity.KbIngestionTask;
+import com.example.campusrepair.entity.KbVectorCleanupTask;
 import com.example.campusrepair.repository.KbDocumentChunkRepository;
 import com.example.campusrepair.repository.KbDocumentRepository;
 import com.example.campusrepair.repository.KbIngestionTaskRepository;
+import com.example.campusrepair.repository.KbVectorCleanupTaskRepository;
 import com.example.campusrepair.service.KnowledgeDocumentService;
 import com.example.campusrepair.service.VectorCleanupService;
 import lombok.RequiredArgsConstructor;
@@ -20,6 +22,7 @@ import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 
 import java.io.IOException;
@@ -43,6 +46,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
     private final KbDocumentRepository documentRepository;
     private final KbDocumentChunkRepository chunkRepository;
     private final KbIngestionTaskRepository taskRepository;
+    private final KbVectorCleanupTaskRepository cleanupTaskRepository;
     private final MinioProperties minioProperties;
     private final ObjectProvider<S3Client> s3ClientProvider;
     private final VectorCleanupService vectorCleanupService;
@@ -151,6 +155,9 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
     @Transactional
     public void offline(Long id) {
         KbDocument document = documentRepository.findByIdForUpdate(id).orElseGet(() -> get(id));
+        if ("OFFLINE".equalsIgnoreCase(document.getDocumentStatus())) {
+            return;
+        }
         document.setDocumentStatus("OFFLINE");
         document.setCurrentVersionFlag(false);
         document.setLockVersion(document.getLockVersion() == null ? 1 : document.getLockVersion() + 1);
@@ -168,6 +175,120 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
             vectorCleanupService.enqueueOfflineCleanup(id);
         }
         log.info("文档已停用 documentId={} chunks={}", id, chunks.size());
+    }
+
+    @Override
+    @Transactional
+    public KbDocument enable(Long id) {
+        KbDocument document = documentRepository.findByIdForUpdate(id).orElseGet(() -> get(id));
+        if (!"OFFLINE".equalsIgnoreCase(document.getDocumentStatus())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "只有已停用的文档可以启用");
+        }
+        List<KbDocument> lineage = documentRepository.findByFileHashForUpdate(document.getFileHash());
+        boolean newerCurrentVersionExists = lineage.stream()
+                .filter(other -> !id.equals(other.getId()))
+                .anyMatch(other -> Boolean.TRUE.equals(other.getCurrentVersionFlag())
+                        && "PUBLISHED".equalsIgnoreCase(other.getDocumentStatus())
+                        && (other.getVersion() == null ? 1 : other.getVersion())
+                        > (document.getVersion() == null ? 1 : document.getVersion()));
+        if (newerCurrentVersionExists) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "存在更新的已发布版本，不能启用较旧版本");
+        }
+        if (hasActiveIngestionTask(id)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "文档仍有解析或索引任务运行中，请稍后重试");
+        }
+
+        List<KbVectorCleanupTask> pendingCleanup = cleanupTaskRepository
+                .findByDocumentIdAndTaskStatusOrderByIdAsc(id, "FAILED");
+        if (!pendingCleanup.isEmpty()) {
+            vectorCleanupService.enqueueOfflineCleanup(id);
+            vectorCleanupService.processPendingForDocument(id);
+        }
+        if (cleanupTaskRepository.findByDocumentIdAndTaskStatusOrderByIdAsc(id, "WAITING").size() > 0
+                || cleanupTaskRepository.findByDocumentIdAndTaskStatusOrderByIdAsc(id, "PROCESSING").size() > 0
+                || cleanupTaskRepository.findByDocumentIdAndTaskStatusOrderByIdAsc(id, "FAILED").size() > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "停用时的向量清理尚未完成，清理成功后才能启用");
+        }
+
+        int version = document.getVersion() == null ? 1 : document.getVersion();
+        List<KbDocumentChunk> chunks = chunkRepository
+                .findByDocumentIdAndDocumentVersionAndChunkStatusNotOrderByChunkIndexAsc(
+                        id, version, "DELETED");
+        List<KbDocumentChunk> approved = chunks.stream()
+                .filter(chunk -> "APPROVED".equalsIgnoreCase(chunk.getReviewStatus()))
+                .toList();
+        if (approved.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "没有已审核通过的分块，无法启用文档");
+        }
+        for (KbDocumentChunk chunk : chunks) {
+            if ("APPROVED".equalsIgnoreCase(chunk.getReviewStatus())) {
+                chunk.setChunkStatus("ACTIVE");
+                chunk.setVectorIndexStatus("PENDING");
+                chunk.setBm25IndexStatus("PENDING");
+                chunk.setVectorIndexError(null);
+            } else {
+                chunk.setChunkStatus("INACTIVE");
+            }
+        }
+        chunkRepository.saveAll(chunks);
+        document.setDocumentStatus("INDEXING");
+        document.setCurrentVersionFlag(false);
+        document.setChunkCount(approved.size());
+        document.setLockVersion(document.getLockVersion() == null ? 1 : document.getLockVersion() + 1);
+        return documentRepository.save(document);
+    }
+
+    @Override
+    @Transactional
+    public void delete(Long id) {
+        KbDocument document = documentRepository.findByIdForUpdate(id).orElseGet(() -> get(id));
+        if (!"OFFLINE".equalsIgnoreCase(document.getDocumentStatus())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "请先停用文档，再执行永久删除");
+        }
+        if (hasActiveIngestionTask(id)
+                || !cleanupTaskRepository.findByDocumentIdAndTaskStatusOrderByIdAsc(id, "PROCESSING").isEmpty()
+                || !cleanupTaskRepository.findByDocumentIdAndTaskStatusOrderByIdAsc(id, "WAITING").isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "文档仍有后台任务运行中，请稍后重试删除");
+        }
+
+        try {
+            vectorCleanupService.purgeDocumentVectors(document);
+        } catch (IllegalStateException e) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, e.getMessage(), e);
+        }
+        S3Client s3 = s3ClientProvider.getIfAvailable();
+        if (s3 == null || !minioProperties.isReady()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "MinIO 未配置，无法安全删除原始文档");
+        }
+        try {
+            s3.deleteObject(DeleteObjectRequest.builder()
+                    .bucket(minioProperties.getBucket())
+                    .key(document.getFilePath())
+                    .build());
+        } catch (Exception e) {
+            log.warn("文档原始文件删除失败 documentId={} key={}: {}",
+                    id, document.getFilePath(), e.getMessage());
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "原始文件删除失败，文档记录已保留，请稍后重试", e);
+        }
+
+        chunkRepository.deleteAll(chunkRepository.findByDocumentIdOrderByChunkIndexAsc(id));
+        taskRepository.deleteByDocumentId(id);
+        cleanupTaskRepository.deleteByDocumentId(id);
+        documentRepository.delete(document);
+        log.info("文档已永久删除 documentId={}", id);
+    }
+
+    private boolean hasActiveIngestionTask(Long documentId) {
+        return !taskRepository.findByDocumentIdAndTaskStatusOrderByIdDesc(documentId, "WAITING").isEmpty()
+                || !taskRepository.findByDocumentIdAndTaskStatusOrderByIdDesc(documentId, "PROCESSING").isEmpty();
     }
 
     private String storeToMinio(Long userId, String original, String contentType, byte[] bytes) {

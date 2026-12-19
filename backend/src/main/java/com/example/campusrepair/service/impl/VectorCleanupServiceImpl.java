@@ -64,14 +64,12 @@ public class VectorCleanupServiceImpl implements VectorCleanupService {
         Optional<KbVectorCleanupTask> existingOpt = cleanupTaskRepository.findByIdempotencyKey(key);
         if (existingOpt.isPresent()) {
             KbVectorCleanupTask existing = existingOpt.get();
-            if (STATUS_SUCCESS.equals(upper(existing.getTaskStatus()))) {
-                return existing;
-            }
             existing.setCleanupType(TYPE_OFFLINE);
             if (payload != null && !payload.isBlank()) {
                 existing.setPayload(payload);
             }
-            if (STATUS_FAILED.equals(upper(existing.getTaskStatus()))) {
+            if (STATUS_FAILED.equals(upper(existing.getTaskStatus()))
+                    || STATUS_SUCCESS.equals(upper(existing.getTaskStatus()))) {
                 existing.setTaskStatus(STATUS_WAITING);
                 existing.setWorkerId(null);
                 existing.setRetryCount(0);
@@ -158,6 +156,23 @@ public class VectorCleanupServiceImpl implements VectorCleanupService {
             }
         }
         return processed;
+    }
+
+    @Override
+    public void purgeDocumentVectors(KbDocument document) {
+        if (document == null || document.getId() == null || !chunkVectorStoreClient.enabled()) {
+            return;
+        }
+        Set<String> ids = collectOfflineVectorIds(document);
+        if (ids.isEmpty()) {
+            return;
+        }
+        if (!chunkVectorStoreClient.ensureCollection()) {
+            throw new IllegalStateException("向量集合不可用，无法永久删除文档");
+        }
+        if (!chunkVectorStoreClient.deleteIds(ids)) {
+            throw new IllegalStateException("向量删除失败，文档记录和原始文件已保留");
+        }
     }
 
     @Override

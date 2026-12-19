@@ -6,6 +6,7 @@
         <p class="page-subtitle">结构化知识维护、审核、索引状态与检索测试</p>
       </div>
       <div class="header-actions">
+        <el-button class="hdr-btn" @click="goDocuments">文档库</el-button>
         <el-button class="hdr-btn" :loading="cacheLoading" @click="loadCacheStatus">缓存状态</el-button>
         <el-button class="hdr-btn" :loading="cacheRefreshing" @click="doRefreshCache">重建缓存</el-button>
         <el-button class="hdr-btn" :loading="loading" @click="loadAll">刷新</el-button>
@@ -94,7 +95,8 @@
             <div class="op-wrap">
               <el-button v-if="row.reviewStatus === 'PENDING'" class="op-btn" type="success" size="small" @click="doReview(row, 'APPROVED')">通过</el-button>
               <el-button v-if="row.reviewStatus === 'PENDING'" class="op-btn" type="danger" size="small" @click="doReview(row, 'REJECTED')">驳回</el-button>
-              <el-button v-if="row.reviewStatus !== 'PENDING'" class="op-btn" type="success" size="small" plain @click="doReview(row, 'APPROVED')">上线</el-button>
+              <el-button v-if="['OFFLINE', 'REJECTED'].includes(row.reviewStatus)" class="op-btn" type="success" size="small" plain @click="doReview(row, 'APPROVED')">上线</el-button>
+              <el-button v-if="row.reviewStatus === 'APPROVED' && row.indexStatus === 'FAILED'" class="op-btn" type="warning" size="small" plain @click="doReview(row, 'APPROVED')">重试索引</el-button>
               <el-button class="op-btn" size="small" @click="openEdit(row)">编辑</el-button>
               <el-button class="op-btn" size="small" @click="openHistory(row)">历史</el-button>
               <el-button class="op-btn" type="danger" size="small" plain @click="doDelete(row)">删除</el-button>
@@ -318,6 +320,7 @@
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Search } from '@element-plus/icons-vue';
 import {
@@ -334,6 +337,12 @@ const EQUIPMENT_TYPES = ['空调', '热水器', '路由器', '灯具', '门锁',
 const FAULT_TYPES = ['无法启动', '漏水', '异响', '断网', '闪烁', '损坏', '堵塞', '发热', '松动', '其他'];
 const INDEX_STATUSES = ['PENDING', 'READY', 'FAILED', 'STALE'];
 const RISK_LEVELS = ['LOW', 'MEDIUM', 'HIGH'];
+
+const router = useRouter();
+
+function goDocuments() {
+  router.push('/knowledge/documents');
+}
 
 const activeStatus = ref('');
 const keyword = ref('');

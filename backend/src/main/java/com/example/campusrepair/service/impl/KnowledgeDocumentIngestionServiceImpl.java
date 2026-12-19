@@ -75,6 +75,10 @@ public class KnowledgeDocumentIngestionServiceImpl implements KnowledgeDocumentI
             log.warn("文档不存在，跳过提交解析 documentId={}", documentId);
             return null;
         }
+        if (!isParseableStatus(upper(document.getDocumentStatus()))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "当前文档状态 " + document.getDocumentStatus() + " 不支持解析");
+        }
         String key = IngestionTaskKeys.parseKey(document.getId(), document.getVersion());
         KbIngestionTask task = taskRepository.findByIdempotencyKey(key).orElse(null);
         boolean shouldDispatch = false;

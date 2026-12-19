@@ -3,6 +3,7 @@ package com.example.campusrepair;
 import com.example.campusrepair.dto.ParsedDocument;
 import com.example.campusrepair.dto.ParsedSegment;
 import com.example.campusrepair.exception.DocumentParseException;
+import com.example.campusrepair.service.PdfPageOcrService;
 import com.example.campusrepair.service.impl.DocumentParserServiceImpl;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -17,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -245,6 +247,42 @@ class DocumentParserServiceImplTest {
                 () -> service.parse(content, "扫描件.pdf"));
 
         assertTrue(ex.isScanned());
+    }
+
+    @Test
+    void ocrFallbackRunsOnlyForPagesWithoutExtractableText() throws Exception {
+        byte[] content = pdf(
+                "This page already contains enough searchable text for extraction.",
+                "");
+        AtomicInteger ocrCalls = new AtomicInteger();
+        DocumentParserServiceImpl parser = new DocumentParserServiceImpl();
+        parser.setPdfPageOcrService((document, pageIndex) -> {
+            assertEquals(1, pageIndex);
+            ocrCalls.incrementAndGet();
+            return "扫描页识别出的维修内容：检查电源和保险丝。";
+        });
+
+        ParsedDocument parsed = parser.parse(content, "混合扫描.pdf");
+
+        assertEquals(1, ocrCalls.get());
+        assertEquals("pdfbox+tesseract", parsed.getParser());
+        assertEquals(2, parsed.getSegments().size());
+        assertEquals(1, parsed.getSegments().get(0).getPageNumber());
+        assertEquals(2, parsed.getSegments().get(1).getPageNumber());
+        assertTrue(parsed.getSegments().get(1).getText().contains("检查电源"));
+    }
+
+    @Test
+    void ocrFallbackParsesImageOnlyPdfAndKeepsPageNumber() throws Exception {
+        DocumentParserServiceImpl parser = new DocumentParserServiceImpl();
+        PdfPageOcrService ocr = (document, pageIndex) -> "扫描版维修手册识别文本，检查电源、保险丝和设备接线。";
+        parser.setPdfPageOcrService(ocr);
+
+        ParsedDocument parsed = parser.parse(pdf(""), "扫描版.pdf");
+
+        assertEquals(1, parsed.getSegments().size());
+        assertEquals(1, parsed.getSegments().get(0).getPageNumber());
+        assertEquals("pdfbox+tesseract", parsed.getParser());
     }
 
     @Test

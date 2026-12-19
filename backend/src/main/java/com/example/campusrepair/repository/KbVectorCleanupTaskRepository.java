@@ -17,6 +17,8 @@ public interface KbVectorCleanupTaskRepository extends JpaRepository<KbVectorCle
 
     List<KbVectorCleanupTask> findByDocumentIdAndTaskStatusOrderByIdAsc(Long documentId, String taskStatus);
 
+    long deleteByDocumentId(Long documentId);
+
     @Query("""
             SELECT t FROM KbVectorCleanupTask t
             WHERE (t.taskStatus = 'WAITING'

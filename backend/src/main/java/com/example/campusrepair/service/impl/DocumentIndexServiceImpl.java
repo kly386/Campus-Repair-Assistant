@@ -63,6 +63,7 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
     private static final String STATUS_PROCESSING = "PROCESSING";
     private static final String STATUS_SUCCESS = "SUCCESS";
     private static final String DOC_INDEXING = "INDEXING";
+    private static final String DOC_INDEX_FAILED = "INDEX_FAILED";
     private static final String DOC_PUBLISHED = "PUBLISHED";
     private static final int EMBED_BATCH_SIZE = 32;
     private static final int MAX_ERROR_LENGTH = 500;
@@ -98,6 +99,36 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
     @Override
     public KbIngestionTask submitReindex(Long documentId) {
         return submit(documentId, true);
+    }
+
+    @Override
+    public KbIngestionTask retryIndex(Long documentId) {
+        KbDocument document = documentRepository.findById(documentId)
+                .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.NOT_FOUND, "文档不存在: " + documentId));
+        String status = upper(document.getDocumentStatus());
+        if (DOC_INDEX_FAILED.equals(status)) {
+            document.setDocumentStatus(DOC_INDEXING);
+            document.setLockVersion(document.getLockVersion() == null ? 1 : document.getLockVersion() + 1);
+            documentRepository.save(document);
+        } else if (!DOC_INDEXING.equals(status)) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.CONFLICT, "当前文档状态不支持重试索引");
+        }
+
+        List<KbDocumentChunk> approved = approvedChunks(loadVersionChunks(document));
+        if (approved.isEmpty()) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.CONFLICT, "没有可索引的已审核分块");
+        }
+        String key = IngestionTaskKeys.indexKey(document, approved);
+        taskRepository.findByIdempotencyKey(key).ifPresent(task -> {
+            if (STATUS_FAILED.equals(upper(task.getTaskStatus()))) {
+                task.setRetryCount(0);
+                taskRepository.save(task);
+            }
+        });
+        return submitIndex(documentId);
     }
 
     private KbIngestionTask submit(Long documentId, boolean reindex) {
@@ -149,6 +180,7 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
             } else if (STATUS_SUCCESS.equals(status) || STATUS_FAILED.equals(status)) {
                 // 普通 submitIndex 不重置 SUCCESS 任务；仅失败且未超重试次数允许重试；reindex 允许手动重置
                 boolean manualRetry = reindex
+                        || (STATUS_SUCCESS.equals(status) && DOC_INDEXING.equals(docStatus))
                         || (STATUS_FAILED.equals(status)
                             && (task.getRetryCount() == null || task.getRetryCount() < maxRetry(task)));
                 if (manualRetry) {
@@ -669,6 +701,14 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
             task.setErrorMessage(safeReason);
             task.setFinishTime(LocalDateTime.now());
             task.setWorkerId(null);
+            documentRepository.findById(task.getDocumentId()).ifPresent(document -> {
+                if (DOC_INDEXING.equals(upper(document.getDocumentStatus()))) {
+                    document.setDocumentStatus(DOC_INDEX_FAILED);
+                    document.setLockVersion(document.getLockVersion() == null
+                            ? 1 : document.getLockVersion() + 1);
+                    documentRepository.save(document);
+                }
+            });
         }
         log.warn("文档索引失败 documentId={} taskId={} ownerMatched={} reason={}",
                 task.getDocumentId(), task.getId(), rows == 1, safeReason);

@@ -68,6 +68,11 @@ services:
       CHROMA_BASE_URL: http://chroma:8000
       CHROMA_COLLECTION: ${CHROMA_COLLECTION:-campus_knowledge}
       CHROMA_DIMENSION: ${CHROMA_DIMENSION:-1024}
+      TESSERACT_COMMAND: ${TESSERACT_COMMAND:-tesseract}
+      OCR_LANGUAGE: ${OCR_LANGUAGE:-chi_sim+eng}
+      OCR_DPI: ${OCR_DPI:-200}
+      OCR_PAGE_TIMEOUT_SECONDS: ${OCR_PAGE_TIMEOUT_SECONDS:-60}
+      OCR_MAX_PAGES: ${OCR_MAX_PAGES:-100}
       RAG_HYBRID_ENABLED: ${RAG_HYBRID_ENABLED:-true}
       RAG_BM25_ENABLED: ${RAG_BM25_ENABLED:-false}
       # 容器内通过服务名访问 ES；本机直接跑后端时默认 localhost:9200

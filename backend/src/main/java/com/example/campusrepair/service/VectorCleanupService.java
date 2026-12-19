@@ -1,5 +1,6 @@
 package com.example.campusrepair.service;
 
+import com.example.campusrepair.entity.KbDocument;
 import com.example.campusrepair.entity.KbVectorCleanupTask;
 
 import java.util.Collection;
@@ -21,6 +22,11 @@ public interface VectorCleanupService {
 
     /** 尝试处理某文档当前 WAITING 的清理任务（发布/重建索引提交后调用，失败留给调度器重试） */
     int processPendingForDocument(Long documentId);
+
+    /** 永久删除前同步清理文档向量；失败时抛出异常，调用方不得删除权威记录 */
+    default void purgeDocumentVectors(KbDocument document) {
+        throw new UnsupportedOperationException("永久删除需要支持同步向量清理");
+    }
 
     /** 扫描并处理可重试/失活的清理任务，返回处理数量 */
     int processRetryableTasks(int limit);

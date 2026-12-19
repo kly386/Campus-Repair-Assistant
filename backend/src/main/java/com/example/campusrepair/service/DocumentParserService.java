@@ -6,7 +6,8 @@ import com.example.campusrepair.dto.ParsedDocument;
  * 文档解析（V1：PDF / DOCX / TXT）。
  *
  * <p>只负责把字节流解析成带页码/章节的文本片段，不做清洗分块、不落库。
- * 扫描件、损坏文件、加密文件抛 {@link com.example.campusrepair.exception.DocumentParseException}。
+ * 扫描 PDF 在无法提取文本的页面尝试本地 OCR；损坏文件、加密文件抛
+ * {@link com.example.campusrepair.exception.DocumentParseException}。
  */
 public interface DocumentParserService {
 

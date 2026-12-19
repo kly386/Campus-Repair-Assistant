@@ -25,6 +25,9 @@ public interface DocumentIndexService {
      */
     KbIngestionTask submitReindex(Long documentId);
 
+    /** 显式重试失败索引，或重新启用文档时重建索引 */
+    KbIngestionTask retryIndex(Long documentId);
+
     /** 后台恢复已抢占的任务（由恢复调度器调用，复用现有执行器） */
     void submitRecoveredTask(Long taskId, String workerId);
 

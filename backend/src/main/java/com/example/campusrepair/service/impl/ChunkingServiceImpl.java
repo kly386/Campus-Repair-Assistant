@@ -422,7 +422,7 @@ public class ChunkingServiceImpl implements ChunkingService {
         if (text == null) {
             return "";
         }
-        String normalized = text.replace("\r\n", "\n").replace('\r', '\n')
+        String normalized = decodeHtmlEntities(text).replace("\r\n", "\n").replace('\r', '\n')
                 .replace('\u00A0', ' ')
                 .replaceAll("[\\p{Cntrl}&&[^\\n\\t]]", "");
         if (ParsedSegment.BLOCK_TYPE_CODE.equals(blockType)) {
@@ -507,7 +507,7 @@ public class ChunkingServiceImpl implements ChunkingService {
 
     private void updateStack(List<HeadingEntry> stack, String title, int level) {
         int safeLevel = Math.max(1, level);
-        while (stack.size() >= safeLevel) {
+        while (!stack.isEmpty() && stack.get(stack.size() - 1).level >= safeLevel) {
             stack.remove(stack.size() - 1);
         }
         stack.add(new HeadingEntry(title.strip(), safeLevel));
@@ -1062,30 +1062,58 @@ public class ChunkingServiceImpl implements ChunkingService {
         if (cleaned.length() <= maxChars) {
             return List.of(cleaned);
         }
-        String[] rows = cleaned.split("\\n");
-        if (rows.length <= 1) {
+        String[] rawRows = cleaned.split("\\n", -1);
+        List<String> rows = new ArrayList<>();
+        for (String rawRow : rawRows) {
+            String line = rawRow.strip();
+            if (!line.isEmpty()) {
+                rows.add(line);
+            }
+        }
+        if (rows.size() <= 1) {
             return hardSplitText(cleaned);
         }
+        String header = rows.get(0);
+        String repeatedHeader = header.length() <= maxChars ? header : null;
         List<String> pieces = new ArrayList<>();
-        String header = rows[0];
         StringBuilder current = new StringBuilder();
-        for (String row : rows) {
-            String line = row.strip();
-            if (line.isEmpty()) {
+        for (int i = 0; i < rows.size(); i++) {
+            String row = rows.get(i);
+            boolean isHeader = i == 0;
+            if (row.length() > maxChars) {
+                if (current.length() > 0) {
+                    pieces.add(current.toString());
+                    current.setLength(0);
+                }
+                List<String> rowPieces = hardSplitText(row);
+                for (String rowPiece : rowPieces) {
+                    if (rowPiece.isEmpty()) {
+                        continue;
+                    }
+                    if (!isHeader && repeatedHeader != null
+                            && repeatedHeader.length() + 1 + rowPiece.length() <= maxChars) {
+                        pieces.add(repeatedHeader + "\n" + rowPiece);
+                    } else {
+                        pieces.add(rowPiece);
+                    }
+                }
                 continue;
             }
+            boolean headerPrepended = false;
             if (current.length() > 0
-                    && current.length() + 1 + line.length() > maxChars) {
+                    && current.length() + 1 + row.length() > maxChars) {
                 pieces.add(current.toString());
                 current.setLength(0);
-                if (!header.equals(line) && header.length() + 1 + line.length() <= maxChars) {
-                    current.append(header).append('\n');
+                if (!isHeader && repeatedHeader != null
+                        && repeatedHeader.length() + 1 + row.length() <= maxChars) {
+                    current.append(repeatedHeader).append('\n');
+                    headerPrepended = true;
                 }
             }
-            if (current.length() > 0) {
+            if (current.length() > 0 && !headerPrepended) {
                 current.append('\n');
             }
-            current.append(line);
+            current.append(row);
         }
         if (current.length() > 0) {
             pieces.add(current.toString());
@@ -1231,6 +1259,7 @@ public class ChunkingServiceImpl implements ChunkingService {
         if (text == null) {
             return "";
         }
+        text = decodeHtmlEntities(text);
         List<String> cleaned = new ArrayList<>();
         for (String line : text.split("\\n", -1)) {
             String trimmed = line.strip().replaceAll("[\\t ]{2,}", " ");
@@ -1246,6 +1275,113 @@ public class ChunkingServiceImpl implements ChunkingService {
             cleaned.add(trimmed);
         }
         return String.join("\n", cleaned).strip();
+    }
+
+    private static final Pattern NUMERIC_ENTITY = Pattern.compile("&#(?:[xX]([0-9a-fA-F]+)|(\\d+));?");
+    private static final Pattern NAMED_ENTITY = Pattern.compile("&([a-zA-Z][a-zA-Z0-9]+);");
+
+    private String decodeHtmlEntities(String raw) {
+        if (raw == null || raw.isEmpty() || raw.indexOf('&') < 0) {
+            return raw == null ? "" : raw;
+        }
+        Matcher numeric = NUMERIC_ENTITY.matcher(raw);
+        StringBuilder sb = new StringBuilder(raw.length());
+        while (numeric.find()) {
+            int codePoint = -1;
+            try {
+                if (numeric.group(1) != null) {
+                    codePoint = Integer.parseInt(numeric.group(1), 16);
+                } else if (numeric.group(2) != null) {
+                    codePoint = Integer.parseInt(numeric.group(2));
+                }
+            } catch (NumberFormatException ignored) {
+                // 非法数字实体保持原样
+            }
+            String replacement = numeric.group();
+            if (codePoint > 0 && codePoint <= 0x10FFFF
+                    && !(codePoint >= 0xD800 && codePoint <= 0xDFFF)) {
+                try {
+                    replacement = new String(Character.toChars(codePoint));
+                } catch (IllegalArgumentException ignored) {
+                    // 保持原样
+                }
+            }
+            numeric.appendReplacement(sb, Matcher.quoteReplacement(replacement));
+        }
+        numeric.appendTail(sb);
+        String step = sb.toString();
+        if (step.indexOf('&') < 0) {
+            return step;
+        }
+        Matcher named = NAMED_ENTITY.matcher(step);
+        StringBuilder out = new StringBuilder(step.length());
+        while (named.find()) {
+            String replacement = decodeNamedEntity(named.group(1).toLowerCase(Locale.ROOT));
+            named.appendReplacement(out, Matcher.quoteReplacement(
+                    replacement != null ? replacement : named.group()));
+        }
+        named.appendTail(out);
+        return out.toString();
+    }
+
+    private String decodeNamedEntity(String name) {
+        return switch (name) {
+            case "nbsp" -> " ";
+            case "amp" -> "&";
+            case "lt" -> "<";
+            case "gt" -> ">";
+            case "quot" -> "\"";
+            case "apos" -> "'";
+            case "mdash" -> "\u2014";
+            case "ndash" -> "\u2013";
+            case "hellip" -> "\u2026";
+            case "ldquo" -> "\u201C";
+            case "rdquo" -> "\u201D";
+            case "lsquo" -> "\u2018";
+            case "rsquo" -> "\u2019";
+            case "laquo" -> "\u00AB";
+            case "raquo" -> "\u00BB";
+            case "middot" -> "\u00B7";
+            case "bull" -> "\u2022";
+            case "times" -> "\u00D7";
+            case "divide" -> "\u00F7";
+            case "plusmn" -> "\u00B1";
+            case "deg" -> "\u00B0";
+            case "copy" -> "\u00A9";
+            case "reg" -> "\u00AE";
+            case "trade" -> "\u2122";
+            case "ensp", "emsp", "thinsp" -> " ";
+            case "zwnj", "zwj", "shy" -> "";
+            case "sup2" -> "\u00B2";
+            case "sup3" -> "\u00B3";
+            case "frac12" -> "\u00BD";
+            case "frac14" -> "\u00BC";
+            case "frac34" -> "\u00BE";
+            case "le" -> "\u2264";
+            case "ge" -> "\u2265";
+            case "ne" -> "\u2260";
+            case "asymp" -> "\u2248";
+            case "infin" -> "\u221E";
+            case "radic" -> "\u221A";
+            case "sum" -> "\u2211";
+            case "prod" -> "\u220F";
+            case "rarr" -> "\u2192";
+            case "larr" -> "\u2190";
+            case "uarr" -> "\u2191";
+            case "darr" -> "\u2193";
+            case "harr" -> "\u2194";
+            case "alpha" -> "\u03B1";
+            case "beta" -> "\u03B2";
+            case "gamma" -> "\u03B3";
+            case "delta" -> "\u03B4";
+            case "pi" -> "\u03C0";
+            case "sigma" -> "\u03C3";
+            case "mu" -> "\u03BC";
+            case "lambda" -> "\u03BB";
+            case "theta" -> "\u03B8";
+            case "omega" -> "\u03C9";
+            default -> null;
+        };
     }
 
     // ------------------------------------------------------------ 页眉页脚
