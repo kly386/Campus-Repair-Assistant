@@ -255,6 +255,7 @@ public class AiMultimodalService {
 
     public Map<String, Object> transcribeAudio(Long userId, MultipartFile file) {
         if (file == null || file.isEmpty()) throw new IllegalArgumentException("上传音频不能为空");
+        String safeName = com.example.campusrepair.security.FileSecurityValidator.validate(file);
 
         // Archive the recording when storage is available; never let storage failure block transcription.
         AiAttachment att = null;
@@ -281,7 +282,7 @@ public class AiMultimodalService {
         }
 
         try {
-            String text = callAsr(file);
+            String text = callAsr(file, safeName);
             if (!StringUtils.hasText(text)) {
                 res.put("text", "");
                 res.put("supported", true);
@@ -312,13 +313,13 @@ public class AiMultimodalService {
         return res;
     }
 
-    private String callAsr(MultipartFile file) throws Exception {
+    private String callAsr(MultipartFile file, String validatedName) throws Exception {
         RestTemplate rt = restTemplateBuilder
                 .setConnectTimeout(Duration.ofSeconds(5))
                 .setReadTimeout(Duration.ofMillis(Math.max(5000, asrTimeoutMs)))
                 .build();
 
-        String filename = StringUtils.hasText(file.getOriginalFilename()) ? file.getOriginalFilename() : "voice.webm";
+        String filename = StringUtils.hasText(validatedName) ? validatedName : "voice.webm";
         filename = filename.replaceAll("[\"\\r\\n]", "_");
         String contentType = StringUtils.hasText(file.getContentType()) ? file.getContentType() : "audio/webm";
 

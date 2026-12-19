@@ -179,6 +179,7 @@ public class AiRepairParseServiceImpl implements AiRepairParseService {
             if (uris.size() >= aiProperties.getMaxImages()) {
                 break;
             }
+            com.example.campusrepair.security.FileSecurityValidator.validate(img);
             try {
                 String type = StringUtils.hasText(img.getContentType())
                         ? img.getContentType() : "image/png";

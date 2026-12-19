@@ -62,7 +62,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         if (file == null || file.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "上传文件不能为空");
         }
-        String original = file.getOriginalFilename() == null ? "upload" : file.getOriginalFilename();
+        String original = com.example.campusrepair.security.FileSecurityValidator.validate(file);
         String extension = extensionOf(original);
         if (!ALLOWED_EXTENSIONS.contains(extension)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "仅支持 PDF、DOCX、TXT 格式");

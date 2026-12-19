@@ -77,6 +77,23 @@ class SecurityFeaturesTest {
 
         MockMultipartFile traversal = new MockMultipartFile("files", "../a.jpg", "image/jpeg", png);
         assertThrows(ResponseStatusException.class, () -> FileSecurityValidator.validate(traversal));
+
+        byte[] pdf = "%PDF-1.4\n".getBytes(StandardCharsets.UTF_8);
+        MockMultipartFile okPdf = new MockMultipartFile("file", "manual.pdf", "application/pdf", pdf);
+        assertEquals("manual.pdf", FileSecurityValidator.validate(okPdf));
+        MockMultipartFile fakePdf = new MockMultipartFile("file", "fake.pdf", "application/pdf",
+                "not a pdf".getBytes(StandardCharsets.UTF_8));
+        assertThrows(ResponseStatusException.class, () -> FileSecurityValidator.validate(fakePdf));
+    }
+
+    @Test
+    void highlightEscapesHtmlBeforeAddingMarkTags() {
+        String raw = "<script>alert(1)</script> " + com.example.campusrepair.search.util.HighlightUtils.PRE_TAG
+                + "漏水" + com.example.campusrepair.search.util.HighlightUtils.POST_TAG;
+        String html = com.example.campusrepair.search.util.HighlightUtils.toSafeHtml(raw);
+        assertFalse(html.contains("<script>"));
+        assertTrue(html.contains("&lt;script&gt;"));
+        assertTrue(html.contains("<mark>漏水</mark>"));
     }
 
     @Test
