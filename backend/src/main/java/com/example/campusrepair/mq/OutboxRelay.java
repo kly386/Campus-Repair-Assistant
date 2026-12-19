@@ -34,7 +34,7 @@ public class OutboxRelay {
 
     private volatile boolean running;
     private Thread worker;
-
+    //避免 Kafka 抖动影响派单、画像等其他定时任务。
     @PostConstruct
     public void start() {
         if (!relayEnabled) {
@@ -72,8 +72,9 @@ public class OutboxRelay {
         if (!streamEventPublisher.isEnabled()) {
             return;
         }
+        //查询待发送消息
         List<MqOutbox> pending = outboxRepository.findPendingDue(LocalDateTime.now());
-        for (MqOutbox item : pending) {
+        for (MqOutbox item : pending) { //同步确认发送
             boolean sent = streamEventPublisher.sendRaw(item.getTopic(), item.getMessageKey(), item.getPayload());
             LocalDateTime now = LocalDateTime.now();
             if (sent) {

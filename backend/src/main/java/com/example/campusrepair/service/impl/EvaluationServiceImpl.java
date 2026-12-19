@@ -63,6 +63,7 @@ public class EvaluationServiceImpl implements EvaluationService {
 
     @Override
     @Transactional
+    // 1. 业务提交与 Outbox 同事务
     public OrderEvaluation submit(EvaluationRequest request) {
         Long userId = requireUserId();
         RepairOrder order = repairOrderRepository.findByIdForUpdate(request.getOrderId())
@@ -73,6 +74,7 @@ public class EvaluationServiceImpl implements EvaluationService {
                     ErrorCode.EVALUATION_ORDER_NOT_COMPLETED, "ORDER");
         }
         Set<String> roles = AuthContext.roles();
+        //只有已完成工单的学生本人/管理员可评价
         boolean admin = roles.contains(ROLE_ADMIN);
         boolean ownerStudent = roles.contains(ROLE_STUDENT) && userId.equals(order.getStudentId());
         if (!admin && !ownerStudent) {
@@ -93,10 +95,11 @@ public class EvaluationServiceImpl implements EvaluationService {
         evaluation.setComment(StringUtils.hasText(request.getComment())
                 ? request.getComment().trim() : null);
         evaluation.setGmtCreate(now);
-        evaluation.setGmtModified(now);
+        evaluation.setGmtModified(now);//保存评价记录
         OrderEvaluation saved = evaluationRepository.save(evaluation);
 
         boolean queued = false;
+        //写outbox
         if (evaluationMqEnabled && evaluationEventOutbox != null && evaluationEventOutbox.isAvailable()) {
             queued = evaluationEventOutbox.enqueue(order, saved, now);
         }

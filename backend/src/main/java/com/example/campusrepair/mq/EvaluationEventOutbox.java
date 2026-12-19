@@ -92,10 +92,12 @@ public class EvaluationEventOutbox {
         if (!available || order == null || evaluation == null) {
             return false;
         }
+        //同一工单永远同一条消息
         String messageId = "EVALUATION_SUBMITTED:" + order.getId();
         if (outboxRepository.existsByMessageId(messageId)) {
             return true;
         }
+        //评价、工单、师傅、评分、维修结论等字段
         try {
             Map<String, Object> event = new LinkedHashMap<>();
             event.put("eventId", messageId);

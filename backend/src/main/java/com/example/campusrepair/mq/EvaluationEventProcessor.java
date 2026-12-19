@@ -44,6 +44,7 @@ public class EvaluationEventProcessor {
         if (!StringUtils.hasText(messageId)) {
             messageId = "EVALUATION_SUBMITTED:" + orderId;
         }
+        // 用 `mq_consume_log` 的 `message_id` 唯一键做幂等（`47-53`）。
         int inserted = jdbcTemplate.update(
                 "INSERT IGNORE INTO mq_consume_log(message_id, topic, status) VALUES (?, ?, 'DONE')",
                 messageId, topic);
