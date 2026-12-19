@@ -2,6 +2,7 @@ package com.example.campusrepair.config;
 
 import com.example.campusrepair.websocket.DiagnosisHandshakeInterceptor;
 import com.example.campusrepair.websocket.DiagnosisWebSocketHandler;
+import com.example.campusrepair.websocket.ScreenWebSocketHandler;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
@@ -25,6 +26,7 @@ public class WebSocketConfig implements WebSocketConfigurer {
 
     private final DiagnosisWebSocketHandler diagnosisWebSocketHandler;
     private final DiagnosisHandshakeInterceptor diagnosisHandshakeInterceptor;
+    private final ScreenWebSocketHandler screenWebSocketHandler;
 
     @Value("${app.cors.allowed-origins}")
     private String[] allowedOrigins;
@@ -32,6 +34,9 @@ public class WebSocketConfig implements WebSocketConfigurer {
     @Override
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
         registry.addHandler(diagnosisWebSocketHandler, "/ws/diagnosis")
+                .addInterceptors(diagnosisHandshakeInterceptor)
+                .setAllowedOriginPatterns(allowedOrigins);
+        registry.addHandler(screenWebSocketHandler, "/ws/screen")
                 .addInterceptors(diagnosisHandshakeInterceptor)
                 .setAllowedOriginPatterns(allowedOrigins);
     }

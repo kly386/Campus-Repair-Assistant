@@ -1,5 +1,5 @@
 <template>
-  <div class="stream-dashboard">
+  <div ref="screenRef" class="stream-dashboard">
     <div class="dashboard-header">
       <div class="title-row">
         <h2>实时流计算大屏</h2>
@@ -8,7 +8,11 @@
         </el-tag>
       </div>
       <div class="header-right">
+        <el-tag :type="connStatus === 'online' ? 'success' : (connStatus === 'stale' ? 'warning' : 'danger')" size="small" effect="dark">
+          {{ connStatus === 'online' ? '实时连接' : (connStatus === 'stale' ? '数据延迟' : (connStatus === 'connecting' ? '连接中' : '已断线')) }}
+        </el-tag>
         <span class="refresh-time">更新于 {{ refreshTime || '-' }}</span>
+        <el-button size="small" @click="requestScreenFullscreen(screenRef)">投屏</el-button>
         <el-switch v-model="autoRefresh" active-text="自动刷新" />
         <el-button size="small" :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
       </div>
@@ -91,6 +95,8 @@ import { Refresh } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
 import { getStreamOverview } from '../api/stream';
 import { formatApiError } from '../api/http';
+import { createScreenSocket } from '../utils/screenSocket';
+import { bindScreenFit, requestScreenFullscreen } from '../utils/screenFit';
 
 echarts.use([
   BarChart, LineChart, PieChart,
@@ -123,27 +129,49 @@ const trendRef = ref();
 const buildingRef = ref();
 const categoryRef = ref();
 const statusRef = ref();
+const screenRef = ref();
+const connStatus = ref('connecting');
 const charts = new Map();
+let screenSocket = null;
+let unbindFit = null;
 
 async function load() {
   loading.value = true;
   try {
     const resp = await getStreamOverview();
-    const data = resp.data || {};
-    available.value = Boolean(data.available);
-    summary.value = data.summary || {};
-    alerts.value = data.alerts || [];
-    refreshTime.value = data.updatedAt || new Date().toLocaleTimeString();
-    renderStatCards();
-    renderTrend(data.trend || []);
-    renderBar(buildingRef.value, data.buildingTop || [], '报修楼栋');
-    renderPie(categoryRef.value, data.categoryTop || [], '故障类别');
-    renderPie(statusRef.value, translateNames(data.statusDistribution || []), '工单状态');
+    applyData(resp.data || {});
   } catch (err) {
+    connStatus.value = 'offline';
     ElMessage.error('流计算数据加载失败：' + formatApiError(err));
   } finally {
     loading.value = false;
   }
+}
+
+function applyData(data, ts) {
+  available.value = Boolean(data.available);
+  summary.value = data.summary || {};
+  alerts.value = data.alerts || [];
+  refreshTime.value = ts ? new Date(ts).toLocaleTimeString() : (data.updatedAt || new Date().toLocaleTimeString());
+  charts.forEach((chart) => chart.setOption({ animation: false, animationDurationUpdate: 0 }));
+  renderStatCards();
+  renderTrend(data.trend || []);
+  renderBar(buildingRef.value, data.buildingTop || [], '报修楼栋');
+  renderPie(categoryRef.value, data.categoryTop || [], '故障类别');
+  renderPie(statusRef.value, translateNames(data.statusDistribution || []), '工单状态');
+}
+
+function applySnapshot(raw) {
+  let envelope;
+  try {
+    envelope = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!envelope?.data?.stream) {
+    return;
+  }
+  applyData(envelope.data.stream, envelope.ts);
 }
 
 function renderStatCards() {
@@ -163,7 +191,9 @@ function translateNames(list) {
 
 function renderTrend(list) {
   const chart = getChart('trend', trendRef.value);
-  if (!chart) return;
+  if (!chart) {
+    return;
+  }
   chart.setOption({
     tooltip: { trigger: 'axis' },
     grid: { left: 40, right: 20, top: 30, bottom: 30 },
@@ -178,7 +208,9 @@ function renderTrend(list) {
 
 function renderBar(el, list, name) {
   const chart = getChart('building', el);
-  if (!chart) return;
+  if (!chart) {
+    return;
+  }
   const data = [...list].reverse();
   chart.setOption({
     tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
@@ -189,13 +221,15 @@ function renderBar(el, list, name) {
       name, type: 'bar', barMaxWidth: 18, data: data.map((it) => it.value),
       itemStyle: { color: '#67c23a' }, label: { show: true, position: 'right' }
     }]
-  }, true);
+  });
 }
 
 function renderPie(el, list, name) {
   const key = el === categoryRef.value ? 'category' : 'status';
   const chart = getChart(key, el);
-  if (!chart) return;
+  if (!chart) {
+    return;
+  }
   chart.setOption({
     tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
     legend: { bottom: 0, type: 'scroll' },
@@ -203,11 +237,13 @@ function renderPie(el, list, name) {
       name, type: 'pie', radius: ['38%', '62%'], center: ['50%', '44%'],
       data: list, label: { formatter: '{b} {d}%', fontSize: 12 }
     }]
-  }, true);
+  });
 }
 
 function getChart(key, el) {
-  if (!el) return null;
+  if (!el) {
+    return null;
+  }
   if (!charts.has(key)) {
     charts.set(key, echarts.init(el));
   }
@@ -215,6 +251,7 @@ function getChart(key, el) {
 }
 
 let timer;
+let resizeTimer;
 
 function startTimer() {
   stopTimer();
@@ -236,21 +273,41 @@ onMounted(() => {
   load();
   startTimer();
   window.addEventListener('resize', handleResize);
+  unbindFit = bindScreenFit(screenRef.value);
+  screenSocket = createScreenSocket({
+    onSnapshot: applySnapshot,
+    onStatus: (status) => { connStatus.value = status; }
+  });
 });
 
 onBeforeUnmount(() => {
   stopTimer();
+  clearTimeout(resizeTimer);
   window.removeEventListener('resize', handleResize);
+  if (screenSocket) {
+    screenSocket.close();
+    screenSocket = null;
+  }
+  if (unbindFit) {
+    unbindFit();
+    unbindFit = null;
+  }
   charts.forEach((c) => c.dispose());
   charts.clear();
 });
 
 function handleResize() {
-  charts.forEach((c) => c.resize());
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    charts.forEach((c) => c.resize());
+  }, 150);
 }
 </script>
 
 <style scoped>
+.stream-dashboard {
+  overflow: hidden;
+}
 .stream-dashboard h2 {
   margin: 0;
 }

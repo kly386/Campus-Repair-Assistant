@@ -52,10 +52,23 @@ services:
         condition: service_healthy
       elasticsearch:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/campus_repair?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
       SPRING_DATASOURCE_USERNAME: ${DB_USERNAME:-root}
       SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD:-123456}
+      REDIS_HOST: ${REDIS_HOST:-redis}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      CACHE_ENABLED: ${CACHE_ENABLED:-false}
+      BEHAVIOR_MQ_ENABLED: ${BEHAVIOR_MQ_ENABLED:-false}
+      BEHAVIOR_KAFKA_TOPIC: ${BEHAVIOR_KAFKA_TOPIC:-campus-behavior-event}
+      BEHAVIOR_KAFKA_GROUP: ${BEHAVIOR_KAFKA_GROUP:-campus-behavior-feature}
+      BEHAVIOR_KAFKA_CONCURRENCY: ${BEHAVIOR_KAFKA_CONCURRENCY:-3}
+      SCREEN_WS_ENABLED: ${SCREEN_WS_ENABLED:-true}
+      SCREEN_PUSH_INTERVAL_MS: ${SCREEN_PUSH_INTERVAL_MS:-5000}
+      KAFKA_BOOTSTRAP: ${KAFKA_BOOTSTRAP:-kafka:9092}
       AI_CHAT_PROVIDER: ${AI_CHAT_PROVIDER:-zhipu}
       ZHIPU_API_KEY: ${ZHIPU_API_KEY:-}
       ZHIPU_BASE_URL: ${ZHIPU_BASE_URL:-https://open.bigmodel.cn/api/paas/v4}
@@ -64,6 +77,23 @@ services:
       DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
       DEEPSEEK_CHAT_MODEL: ${DEEPSEEK_CHAT_MODEL:-deepseek-flash}
       SILICONFLOW_API_KEY: ${SILICONFLOW_API_KEY:-}
+      AI_BASE_URL: ${AI_BASE_URL:-https://open.bigmodel.cn/api/paas/v4/chat/completions}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-glm-5.3-flash}
+      AI_MOCK: ${AI_MOCK:-true}
+      AI_OCR_MODEL: ${AI_OCR_MODEL:-glm-5.3-flash}
+      AI_OCR_BASE_URL: ${AI_OCR_BASE_URL:-https://open.bigmodel.cn/api/paas/v4/chat/completions}
+      AI_OCR_API_KEY: ${AI_OCR_API_KEY:-}
+      AI_OCR_TIMEOUT_MS: ${AI_OCR_TIMEOUT_MS:-60000}
+      AI_OCR_MOCK: ${AI_OCR_MOCK:-true}
+      AI_VISION_PARSE_MODEL: ${AI_VISION_PARSE_MODEL:-glm-5.3-flash}
+      AI_VISION_PARSE_API_KEY: ${AI_VISION_PARSE_API_KEY:-}
+      AI_VISION_PARSE_TIMEOUT_MS: ${AI_VISION_PARSE_TIMEOUT_MS:-30000}
+      AI_VISION_PARSE_MOCK: ${AI_VISION_PARSE_MOCK:-true}
+      AI_STRUCTURE_MODEL: ${AI_STRUCTURE_MODEL:-glm-5.3-flash}
+      AI_STRUCTURE_API_KEY: ${AI_STRUCTURE_API_KEY:-}
+      AI_STRUCTURE_TIMEOUT_MS: ${AI_STRUCTURE_TIMEOUT_MS:-30000}
+      AI_STRUCTURE_MOCK: ${AI_STRUCTURE_MOCK:-true}
       CHROMA_ENABLED: ${CHROMA_ENABLED:-true}
       CHROMA_BASE_URL: http://chroma:8000
       CHROMA_COLLECTION: ${CHROMA_COLLECTION:-campus_knowledge}
@@ -114,6 +144,20 @@ services:
     ports:
       - "8088:80"
 
+  redis:
+    image: redis:7-alpine
+    container_name: campus-repair-redis
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   # ===== 可选：实时流计算用 Kafka（默认不启动）=====
   # 启动：docker compose --profile stream up -d kafka
   # 后端需设置 STREAM_ENABLED=true（本机运行后端用 localhost:9092）
@@ -137,3 +181,4 @@ volumes:
   mysql-data:
   chroma-data:
   es-data:
+  redis-data:
