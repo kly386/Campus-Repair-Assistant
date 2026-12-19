@@ -2,6 +2,8 @@ package com.example.campusrepair.controller;
 
 import com.example.campusrepair.config.AuthContext;
 import com.example.campusrepair.dto.ApiResponse;
+import com.example.campusrepair.dto.PermissionUpsertRequest;
+import com.example.campusrepair.dto.RoleUpsertRequest;
 import com.example.campusrepair.entity.Permission;
 import com.example.campusrepair.entity.Role;
 import com.example.campusrepair.security.RequirePermission;
@@ -14,6 +16,7 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -45,10 +48,64 @@ public class RbacAdminController {
         return ApiResponse.success(rbacAdminService.roles());
     }
 
+    @PostMapping("/roles")
+    @RequirePermission("system:role:create")
+    public ApiResponse<Role> createRole(@Valid @RequestBody RoleUpsertRequest req,
+                                       HttpServletRequest request) {
+        Role role = rbacAdminService.createRole(req, AuthContext.userId(),
+                RequestUtils.clientIp(request));
+        return ApiResponse.success("角色已创建", role);
+    }
+
+    @PutMapping("/roles/{roleId}")
+    @RequirePermission("system:role:update")
+    public ApiResponse<Role> updateRole(@PathVariable Long roleId,
+                                        @Valid @RequestBody RoleUpsertRequest req,
+                                        HttpServletRequest request) {
+        Role role = rbacAdminService.updateRole(roleId, req, AuthContext.userId(),
+                RequestUtils.clientIp(request));
+        return ApiResponse.success("角色已更新", role);
+    }
+
+    @DeleteMapping("/roles/{roleId}")
+    @RequirePermission("system:role:delete")
+    public ApiResponse<Void> deleteRole(@PathVariable Long roleId, HttpServletRequest request) {
+        rbacAdminService.deleteRole(roleId, AuthContext.userId(), RequestUtils.clientIp(request));
+        return ApiResponse.success("角色已删除，受影响用户需重新登录", null);
+    }
+
     @GetMapping("/permissions")
     @RequirePermission("system:permission:read")
     public ApiResponse<List<Permission>> permissions() {
         return ApiResponse.success(rbacAdminService.permissions());
+    }
+
+    @PostMapping("/permissions")
+    @RequirePermission("system:permission:create")
+    public ApiResponse<Permission> createPermission(@Valid @RequestBody PermissionUpsertRequest req,
+                                                    HttpServletRequest request) {
+        Permission permission = rbacAdminService.createPermission(req, AuthContext.userId(),
+                RequestUtils.clientIp(request));
+        return ApiResponse.success("权限已创建", permission);
+    }
+
+    @PutMapping("/permissions/{permissionId}")
+    @RequirePermission("system:permission:update")
+    public ApiResponse<Permission> updatePermission(@PathVariable Long permissionId,
+                                                    @Valid @RequestBody PermissionUpsertRequest req,
+                                                    HttpServletRequest request) {
+        Permission permission = rbacAdminService.updatePermission(permissionId, req,
+                AuthContext.userId(), RequestUtils.clientIp(request));
+        return ApiResponse.success("权限已更新", permission);
+    }
+
+    @DeleteMapping("/permissions/{permissionId}")
+    @RequirePermission("system:permission:delete")
+    public ApiResponse<Void> deletePermission(@PathVariable Long permissionId,
+                                              HttpServletRequest request) {
+        rbacAdminService.deletePermission(permissionId, AuthContext.userId(),
+                RequestUtils.clientIp(request));
+        return ApiResponse.success("权限已删除，受影响用户需重新登录", null);
     }
 
     @PutMapping("/users/{userId}/roles")

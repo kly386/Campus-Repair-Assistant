@@ -70,6 +70,9 @@ public class AuthInterceptor implements HandlerInterceptor {
             checkPermission(handler, principal);
             return true;
         } catch (AuthException e) {
+            // 401/403 时 preHandle 返回 false，Spring 不会再回调本拦截器的 afterCompletion，
+            // 必须主动清理线程上下文，避免线程复用时上一个请求的身份泄漏到后续请求。
+            AuthContext.clear();
             writeError(request, response, e);
             return false;
         }

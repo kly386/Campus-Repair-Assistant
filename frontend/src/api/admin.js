@@ -26,8 +26,32 @@ export function listRoles() {
   return http.get('/admin/roles').then((r) => r.data.data);
 }
 
+export function createRole(payload) {
+  return http.post('/admin/roles', payload).then((r) => r.data.data);
+}
+
+export function updateRole(id, payload) {
+  return http.put(`/admin/roles/${id}`, payload).then((r) => r.data.data);
+}
+
+export function deleteRole(id) {
+  return http.delete(`/admin/roles/${id}`).then((r) => r.data);
+}
+
 export function listPermissions() {
   return http.get('/admin/permissions').then((r) => r.data.data);
+}
+
+export function createPermission(payload) {
+  return http.post('/admin/permissions', payload).then((r) => r.data.data);
+}
+
+export function updatePermission(id, payload) {
+  return http.put(`/admin/permissions/${id}`, payload).then((r) => r.data.data);
+}
+
+export function deletePermission(id) {
+  return http.delete(`/admin/permissions/${id}`).then((r) => r.data);
 }
 
 export function getRolePermissionIds(roleId) {

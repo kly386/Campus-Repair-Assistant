@@ -1,6 +1,7 @@
 package com.example.campusrepair.controller;
 
 import com.example.campusrepair.dto.ApiResponse;
+import com.example.campusrepair.security.RequirePermission;
 import com.example.campusrepair.service.StreamDashboardService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -27,6 +28,7 @@ public class StreamDashboardController {
     private final StreamDashboardService streamDashboardService;
 
     @GetMapping("/overview")
+    @RequirePermission("menu:dashboard")
     public ApiResponse<Map<String, Object>> overview() {
         return ApiResponse.success(streamDashboardService.overview());
     }

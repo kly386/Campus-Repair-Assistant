@@ -13,5 +13,7 @@ public interface UserRoleRepository extends JpaRepository<UserRole, Long> {
 
     void deleteByUserId(Long userId);
 
+    void deleteByRoleId(Long roleId);
+
     boolean existsByUserIdAndRoleId(Long userId, Long roleId);
 }

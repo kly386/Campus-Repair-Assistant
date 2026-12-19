@@ -9,5 +9,9 @@ public interface RolePermissionRepository extends JpaRepository<RolePermission, 
 
     List<RolePermission> findByRoleId(Long roleId);
 
+    List<RolePermission> findByPermissionId(Long permissionId);
+
     void deleteByRoleId(Long roleId);
+
+    void deleteByPermissionId(Long permissionId);
 }

@@ -13,7 +13,11 @@ public interface PermissionRepository extends JpaRepository<Permission, Long> {
 
     Optional<Permission> findByCodeAndIsDeleted(String code, Integer isDeleted);
 
+    Optional<Permission> findByCode(String code);
+
     List<Permission> findByIsDeletedOrderBySortNoAscIdAsc(Integer isDeleted);
+
+    boolean existsByParentIdAndIsDeleted(Long parentId, Integer isDeleted);
 
     /**
      * 动态权限查询：不把权限写死在 JWT 中，每次请求都从角色关联表实时读取，

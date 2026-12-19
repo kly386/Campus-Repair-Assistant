@@ -73,7 +73,8 @@ class KnowledgeRetrievalServiceTest {
                 null,
                 embeddingService,
                 null,
-                documentBuilder);
+                documentBuilder,
+                null);
 
         List<Long> productionIds = service.search("pump rattling").stream()
                 .map(match -> match.getId())
@@ -154,7 +155,8 @@ class KnowledgeRetrievalServiceTest {
                 null,
                 embeddingService,
                 chromaClient,
-                new KnowledgeDocumentBuilder(new ObjectMapper()));
+                new KnowledgeDocumentBuilder(new ObjectMapper()),
+                null);
     }
 
     private KnowledgeBase knowledge(Long id, String equipmentType, String faultType, String question) {

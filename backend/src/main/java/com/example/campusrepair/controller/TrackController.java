@@ -29,6 +29,8 @@ import java.util.Map;
  *
  * @Description 埋点上报走 {@link #track}，userId 一律从登录态取（AuthContext），
  *              前端传入的 userId 会被忽略；画像查询优先返回内存实时特征。
+ *              这些接口是登录用户的自助数据接口，属于“登录即可访问”的公例外范围，
+ *              不额外声明 {@code @RequirePermission}，但 userId 始终取自服务端会话。
  * @Author 课程作业（任务2）
  * @Date 2026-12-01
  * @Version 1.0

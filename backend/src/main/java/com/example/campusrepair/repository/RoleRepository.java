@@ -10,5 +10,7 @@ public interface RoleRepository extends JpaRepository<Role, Long> {
 
     Optional<Role> findByCodeAndIsDeleted(String code, Integer isDeleted);
 
+    Optional<Role> findByCode(String code);
+
     List<Role> findByIsDeletedOrderByIdAsc(Integer isDeleted);
 }
