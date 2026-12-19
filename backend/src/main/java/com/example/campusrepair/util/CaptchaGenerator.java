@@ -18,7 +18,6 @@ import javax.imageio.ImageIO;
  *
  * @Description 本地生成 4 位随机码 PNG（Base64 data URI 返回前端展示），干扰线+扭曲降低 OCR 可读性。
  *              不引入外部验证码组件，保持零额外依赖。
- * @Author 开璐瑶
  * @Date 2026-11-10
  * @Version 1.0
  */

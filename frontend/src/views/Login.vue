@@ -315,7 +315,9 @@ if (!locked.value) localStorage.removeItem(LOCK_UNTIL_KEY);
 
 const pwdFormRef = ref(null);
 const initialUsername = typeof route.query.username === 'string' ? route.query.username : '';
+//获取 用户名，密码，验证码，验证码ID（用于和后端核对答案）
 const pwdForm = reactive({ username: initialUsername, password: '', captchaId: '', captchaCode: '' });
+//校验规则
 const pwdRules = {
   username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
   password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
@@ -416,17 +418,17 @@ function handleLoginError(error, fallback = '操作失败') {
   }
   errorMsg.value = info.message || fallback;
 }
-
+//登录成功，处理登录结果
 async function finishLogin(data) {
   clearLock();
-  setSession(data);
+  setSession(data);  //调用
   await rebuildRoutes();
   stopWxPolling();
   ElMessage.success(`欢迎，${data.realName || data.username || '用户'}`);
   const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '';
   router.replace(redirect || firstAccessiblePath(data.menus) || '/403');
 }
-
+//验证码的图片由来：点图片 --- 请求后端---拿到 image显示图片 captchaId记住这张图对应哪条记录
 async function refreshCaptcha() {
   if (captcha.loading) return;
   captcha.loading = true;
@@ -441,7 +443,7 @@ async function refreshCaptcha() {
     captcha.loading = false;
   }
 }
-
+//密码登录 调用 api/auth.js/loginByPassword 函数，提交先验图形验证码，再验账号密码。失败后执行 `await refreshCaptcha()`，换新验证码。
 async function doPasswordLogin() {
   if (locked.value || submitting.value) return;
   errorMsg.value = '';
@@ -453,7 +455,7 @@ async function doPasswordLogin() {
   submitting.value = 'pwd';
   try {
     const response = await loginByPassword(pwdForm);
-    await finishLogin(response.data);
+    await finishLogin(response.data);  //登录成功，处理登录结果
   } catch (error) {
     handleLoginError(error, '登录失败');
     await refreshCaptcha();
@@ -681,7 +683,7 @@ function onTabChange(name) {
 watch(locked, (value) => {
   if (value) stopWxPolling();
 });
-
+//页面加载时候，刷新验证码
 onMounted(refreshCaptcha);
 onUnmounted(() => {
   clearInterval(smsTimer);

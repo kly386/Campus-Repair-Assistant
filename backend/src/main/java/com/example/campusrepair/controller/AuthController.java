@@ -52,12 +52,12 @@ public class AuthController {
     @GetMapping("/captcha")
     public ApiResponse<Map<String, String>> captcha(HttpServletRequest request) {
         rateLimitService.checkCaptcha(RequestUtils.clientIp(request));
-        String code = CaptchaGenerator.randomCode();
-        String captchaId = UUID.randomUUID().toString().replace("-", "");
-        authCodeService.saveCaptcha(captchaId, code);
+        String code = CaptchaGenerator.randomCode(); // 生成验证码文字
+        String captchaId = UUID.randomUUID().toString().replace("-", "");// 编号
+        authCodeService.saveCaptcha(captchaId, code); // 保存答案
         Map<String, String> data = new LinkedHashMap<>();
         data.put("captchaId", captchaId);
-        data.put("image", CaptchaGenerator.toDataUri(code));
+        data.put("image", CaptchaGenerator.toDataUri(code)); // 画成图片
         return ApiResponse.success(data);
     }
 
@@ -80,13 +80,14 @@ public class AuthController {
     }
 
     // ---------------- 账号密码登录 ----------------
-
+    //接收前端 `POST /api/auth/login`
     @PostMapping("/login")
+    //req:接收 `username``password` `captchaId` `captchaCode`
     public ApiResponse<LoginResult> login(@com.example.campusrepair.security.DecryptRequestBody
                                           @Valid @RequestBody PasswordLoginRequest req,
                                           HttpServletRequest request) {
         ClientInfo client = RequestUtils.clientInfo(request);
-        rateLimitService.checkLogin(client.ip());
+        rateLimitService.checkLogin(client.ip()); //取出客户端 IP、设备等信息 先按 IP 限流，防止同一个 IP 疯狂试密码
         return ApiResponse.success(authService.loginByPassword(
                 req.getUsername(), req.getPassword(), req.getCaptchaId(), req.getCaptchaCode(), client));
     }

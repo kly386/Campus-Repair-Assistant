@@ -1,10 +1,11 @@
+//把页面要做的操作，翻译成后端 HTTP 请求，并把返回结果交给页面。
 import http from './http';
 
-/** 图形验证码。 */
+/** 图形验证码。 response.data.data 只获取业务数据*/
 export function getCaptcha() {
   return http.get('/auth/captcha').then((response) => response.data.data);
 }
-
+//密码登录
 export function loginByPassword(payload) {
   return http.post('/auth/login', payload).then((response) => response.data);
 }

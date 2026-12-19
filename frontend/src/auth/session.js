@@ -38,14 +38,15 @@ function normalizePermissionList(permissions) {
 }
 
 /**
- * 保存后端统一登录结果。
+ * 保存后端统一登录结果。 data是后端 `LoginResult` 返回的数据
  * 兼容后端同时返回 token/accessToken 的过渡期协议。
  */
 export function setSession(data = {}) {
-  const accessToken = data.accessToken || data.token || authState.accessToken;
-  const refreshToken = data.refreshToken || authState.refreshToken;
-  const permissions = normalizePermissionList(data.permissions);
+  const accessToken = data.accessToken || data.token || authState.accessToken;//访问令牌
+  const refreshToken = data.refreshToken || authState.refreshToken;//刷新令牌
+  const permissions = normalizePermissionList(data.permissions); //整理权限
   const menus = Array.isArray(data.menus) ? data.menus : [];
+  //组装前端user
   const user = {
     userId: data.userId ?? authState.user?.userId,
     username: data.username || authState.user?.username || '',
@@ -55,14 +56,14 @@ export function setSession(data = {}) {
     phone: data.phone ?? authState.user?.phone,
     email: data.email ?? authState.user?.email
   };
-
+  //更新当前运行状态
   authState.accessToken = accessToken;
   authState.refreshToken = refreshToken;
   authState.user = user;
   authState.permissions = permissions;
   authState.menus = menus;
   authState.routesReady = false;
-
+  //写入 localStorage
   localStorage.setItem(ACCESS_TOKEN_KEY, accessToken);
   localStorage.setItem(LEGACY_TOKEN_KEY, accessToken);
   localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken);

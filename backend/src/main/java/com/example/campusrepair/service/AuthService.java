@@ -119,22 +119,24 @@ public class AuthService {
 
     public LoginResult loginByPassword(String username, String rawPassword,
                                        String captchaId, String captchaCode, ClientInfo client) {
+        //1. 基础（用户名+密码）非空
         if (!StringUtils.hasText(username) || !StringUtils.hasText(rawPassword)) {
             throw AuthException.badRequest("用户名和密码不能为空",
                     ErrorCode.VALIDATION_ERROR, ErrorCode.CHANNEL_AUTH);
         }
+        //2.校验图形验证码
         if (!authCodeService.verifyCaptcha(captchaId, captchaCode)) {
             auditService.recordLogin(null, "PASSWORD", username, client, false, "图形验证码错误或已过期");
             throw AuthException.badRequest("图形验证码错误或已过期",
                     ErrorCode.CAPTCHA_INVALID, ErrorCode.CHANNEL_AUTH);
         }
-
+        //3.根据用户查用户名 表示按用户名查询，并且只查 `is_deleted = 0` （没有被删除的）的用户
         User user = userRepository.findByUsernameAndIsDeleted(username.trim(), 0).orElse(null);
         if (user == null) {
             auditService.recordLogin(null, "PASSWORD", username, client, false, "账号或密码错误");
             throw AuthException.unauthorized("账号或密码错误");
         }
-
+        //4.判断账号是否已锁定（达到错误次数5次后，账号在锁定期10分钟内不能继续尝试）
         accountLockService.assertLoginAllowed(user);
         if (!passwordMatches(user, rawPassword)) {
             AccountLockService.FailureOutcome outcome = accountLockService.recordPasswordFailure(user, client);
@@ -153,14 +155,18 @@ public class AuthService {
         return completeLogin(user, "PASSWORD", client);
     }
 
-    /** 兼容历史明文密码；命中后立即升级为 BCrypt，防止后续继续泄露明文。 */
+    /**5.比对密码 兼容历史 明文密码；命中后立即升级为 BCrypt，防止后续继续泄露明文。 */
     private boolean passwordMatches(User user, String rawPassword) {
-        String stored = user.getPassword();
+        String stored = user.getPassword(); //即数据库保存的密码
+        //**BCrypt 负责把密码变成一串无法直接还原的哈希；登录时用 `checkpw()` 判断用户输入的密码是否正确。**
+        //情况1：数据库已经是 BCrypt BCrypt 生成的密码通常以 `$2a$`、`$2b$` 等开头，所以这里用 `$2` 判断它是不是 BCrypt 哈希。
         if (stored != null && stored.startsWith("$2")) {
             return BCrypt.checkpw(rawPassword, stored);
         }
+        //情况2：数据库还是历史明文
         if (stored != null && stored.equals(rawPassword)) {
             user.setPassword(BCrypt.hashpw(rawPassword, BCrypt.gensalt()));
+            //相等，说明密码正确，随后立即升级
             userRepository.save(user);
             log.info("用户 {} 的明文密码已升级为 BCrypt", user.getId());
             return true;
@@ -320,28 +326,35 @@ throw AuthException.unauthorized("验证码错误或已过期", ErrorCode.CODE_I
     }
 
     // ======================== 通用内部逻辑 ========================
-
+    //完成登录
     private LoginResult completeLogin(User user, String loginType, ClientInfo client) {
-        accountLockService.assertLoginAllowed(user);
+        accountLockService.assertLoginAllowed(user); //检查用户状态（管理员禁用+锁定解锁）
+        //创建登录会话和token
         TokenSessionService.TokenBundle tokens = tokenSessionService.createSession(user, client);
+        //加载角色权限和菜单
         PermissionService.AccessProfile profile = permissionService.loadProfile(user.getId());
-
+        //更新最后登录时间
         user.setLastLoginAt(LocalDateTime.now());
         if (!profile.roles().isEmpty()) {
             user.setRole(profile.roles().iterator().next());
         }
+        //保存在user表
         userRepository.save(user);
+        //成功登录审计
         auditService.recordLogin(user.getId(), loginType,
                 loginType.equals("SMS") ? user.getPhone()
                         : loginType.equals("EMAIL") ? user.getEmail() : user.getUsername(),
                 client, true, null);
+        //组装成功返回最后结果
         return buildLoginResult(user, tokens.accessToken(), tokens.refreshToken(),
                 tokens.expiresIn(), profile);
     }
 
     private LoginResult buildLoginResult(User user, String accessToken, String refreshToken,
                                          long expiresIn, PermissionService.AccessProfile profile) {
+        //确定主角色
         String primaryRole = profile.roles().stream().findFirst().orElse(user.getRole());
+        //把数据转进LoginResult  登录凭证 用户信息 授权信息
         return new LoginResult(accessToken, accessToken, refreshToken, "Bearer", expiresIn,
                 user.getId(), user.getUsername(), user.getRealName(), primaryRole,
                 List.copyOf(profile.roles()), profile.permissions(), profile.menus());

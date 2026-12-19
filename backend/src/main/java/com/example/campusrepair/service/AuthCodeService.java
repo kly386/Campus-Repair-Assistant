@@ -52,16 +52,21 @@ public class AuthCodeService {
     private final Map<String, Code> emailCodes = new ConcurrentHashMap<>();
     private final Map<String, WxSession> wxSessions = new ConcurrentHashMap<>();
 
+    //保存验证码
     public void saveCaptcha(String captchaId, String code) {
+        //Captcha(验证码内容, 过期时间)
         captchas.put(captchaId, new Captcha(code, System.currentTimeMillis() + CAPTCHA_TTL_MILLIS));
     }
 
     /** 图形验证码无论正确与否都立即失效，防止重放和反复猜码。 */
+    //登录时校验
     public boolean verifyCaptcha(String captchaId, String input) {
         if (captchaId == null || captchaId.isBlank() || input == null) {
             return false;
         }
+        //一进来就把这条验证码删掉，不管后面是对是错。防止重放和反复猜码。
         Captcha captcha = captchas.remove(captchaId);
+        // 验证码存在 | 没超过 5 分钟 用户输入忽略大小写、去掉首尾空格后相等
         return captcha != null && captcha.valid() && captcha.value().equalsIgnoreCase(input.trim());
     }
 
