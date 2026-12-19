@@ -7,6 +7,7 @@ import com.example.campusrepair.service.DiagnosisChatStreamService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -14,6 +15,7 @@ import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.URI;
+import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -33,8 +35,8 @@ import java.util.function.Consumer;
  * @Description stream=true 逐行读 "data: {...}"，从 choices[0].delta.content 取增量。
  *              读每一行前与回调前都检查 aborted：命中即抛 AbortException，
  *              try-with-resources 关闭 InputStream 从而断开上游 SSE、立即停止扣费。
- *              仅对限流（HTTP 429 / code 1305）做 2 次退避重试；其它失败直接向上抛，
- *              由引擎降级为知识库原文。已吐过 token 的流不重试，避免重复内容。
+ *              对限流（HTTP 429 / code 1305）和连接超时做 2 次退避重试；
+ *              其它失败直接向上抛，由引擎降级为知识库原文。已吐过 token 的流不重试。
  * @Author 闵娟
  * @Date 2026-11-24
  * @Version 1.1
@@ -54,10 +56,9 @@ public class OpenAiCompatibleDiagnosisChatStreamService implements DiagnosisChat
     private final String baseUrl;
     private final AiUsageLogRepository usageLogRepository;
     private final ObjectMapper objectMapper = new ObjectMapper();
-    private final HttpClient httpClient = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(5))
-            .build();
+    private final HttpClient httpClient;
 
+    @Autowired
     public OpenAiCompatibleDiagnosisChatStreamService(
             @Value("${app.ai.router.chat-provider:zhipu}") String provider,
             @Value("${zhipu.api-key:}") String zhipuApiKey,
@@ -67,6 +68,16 @@ public class OpenAiCompatibleDiagnosisChatStreamService implements DiagnosisChat
             @Value("${deepseek.chat.model:deepseek-flash}") String deepSeekModel,
             @Value("${deepseek.base-url:https://api.deepseek.com}") String deepSeekBaseUrl,
             AiUsageLogRepository usageLogRepository) {
+        this(provider, zhipuApiKey, zhipuModel, zhipuBaseUrl, deepSeekApiKey, deepSeekModel,
+                deepSeekBaseUrl, usageLogRepository, HttpClient.newBuilder()
+                        .connectTimeout(Duration.ofSeconds(5))
+                        .build());
+    }
+
+    OpenAiCompatibleDiagnosisChatStreamService(
+            String provider, String zhipuApiKey, String zhipuModel, String zhipuBaseUrl,
+            String deepSeekApiKey, String deepSeekModel, String deepSeekBaseUrl,
+            AiUsageLogRepository usageLogRepository, HttpClient httpClient) {
         this.provider = provider == null ? "zhipu" : provider.trim().toLowerCase(Locale.ROOT);
         switch (this.provider) {
             case "zhipu" -> {
@@ -83,6 +94,7 @@ public class OpenAiCompatibleDiagnosisChatStreamService implements DiagnosisChat
                     "Unsupported AI_CHAT_PROVIDER: " + this.provider);
         }
         this.usageLogRepository = usageLogRepository;
+        this.httpClient = httpClient;
         log.info("自助诊断聊天提供商已配置：{}，模型：{}", providerDisplayName(), model);
     }
 
@@ -135,9 +147,18 @@ public class OpenAiCompatibleDiagnosisChatStreamService implements DiagnosisChat
                     log.warn("{} 对话限流，{}ms 后重试（{}/{}）：{}",
                             providerDisplayName(), delay, attempt + 1, MAX_RETRIES, e.getMessage());
                     backoffAndCheckAbort(delay, aborted);
+                } catch (HttpConnectTimeoutException e) {
+                    if (emitted[0] || attempt == MAX_RETRIES) {
+                        logUsage("diagnosis_chat_stream", false, System.currentTimeMillis() - start, e.getMessage(), false);
+                        throw e;
+                    }
+                    long delay = RETRY_DELAYS_MS[attempt];
+                    log.warn("{} 对话连接超时，{}ms 后重试（{}/{}）：{}",
+                            providerDisplayName(), delay, attempt + 1, MAX_RETRIES, e.getMessage());
+                    backoffAndCheckAbort(delay, aborted);
                 }
             }
-        } catch (AbortException | RateLimitException e) {
+        } catch (AbortException | RateLimitException | HttpConnectTimeoutException e) {
             throw e;
         } catch (Exception e) {
             logUsage("diagnosis_chat_stream", false, System.currentTimeMillis() - start, e.getMessage(), false);
