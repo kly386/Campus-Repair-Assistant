@@ -50,7 +50,26 @@ public interface DispatchService {
     List<BatchResult> batchAutoAssign();
 
     /**
-     * 学生/管理员改约：校验目标时段师傅是否空闲（冲突检测），通过后更新预约时间并迁移排班负载
+     * 人工干预派单：管理员直接指定师傅，跳过自动评分但仍执行排班/冲突校验。
+     *
+     * @param orderId  工单ID
+     * @param workerId 指定师傅ID
+     * @param reason   指派原因（写入审计）
+     * @return 派单成功记录
+     */
+    Assignment manualAssign(Long orderId, Long workerId, String reason);
+
+    /**
+     * 人工派单候选：列出全部在职师傅及其目标时段可用性，供管理员在指定师傅弹窗中选择。
+     *
+     * @param orderId 工单ID
+     * @return 候选师傅列表（可用的排在前面）
+     */
+    List<ManualCandidate> manualCandidates(Long orderId);
+
+    /**
+     * 学生/师傅/管理员改约：校验目标时段冲突，更新预约时间并迁移排班负载；
+     * 原工单有师傅时保留师傅并回到 ASSIGNED，无师傅时回到 SUBMITTED 并重新自动派单。
      *
      * @param orderId  工单ID
      * @param newTime  新预约时间
@@ -70,5 +89,17 @@ public interface DispatchService {
      * 批量派单结果
      */
     record BatchResult(Long orderId, boolean success, Long workerId, String message) {
+    }
+
+    /**
+     * 人工派单候选师傅。
+     *
+     * @param available       目标时段是否可派
+     * @param specialtyMatch  专长是否覆盖工单类别（不匹配仍允许管理员强制指派）
+     * @param reason          可用/不可用原因
+     */
+    record ManualCandidate(Long workerId, String workerName, boolean specialtyMatch,
+                           boolean available, String reason,
+                           Integer curOrders, Integer maxOrders, String area) {
     }
 }

@@ -15,7 +15,7 @@ import java.util.Map;
  *              每支分片独立请求，天然支持断点续传；
  *              ② 小文件批量读写：一次请求打包上传 N 个文件（元数据批量落库），
  *              一次请求把多个文件打包成 ZIP 下载。
- * @Author 开璐瑶
+ * @Author fastwind-1000
  * @Date 2026-10-27
  * @Version 1.0
  */
@@ -47,6 +47,14 @@ public interface FileStorageService {
      * @return hit / file / savedBytes
      */
     Map<String, Object> checkInstantUpload(String md5, String fileName, Long orderId);
+
+    /**
+     * 删除附件：先删元数据行，物理对象仅在"没有其他记录引用"时才真正删除。
+     * 秒传/去重会让多条元数据共享同一个 objectKey，直接删物理文件会让别人的附件变 404。
+     *
+     * @param fileId 文件记录 ID
+     */
+    void deleteFile(Long fileId);
 
     /** 生成私有 Bucket 的临时签名下载 URL（默认 30 分钟有效） */
     Map<String, String> getSignedUrl(Long fileId);

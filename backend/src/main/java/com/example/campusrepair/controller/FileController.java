@@ -1,15 +1,13 @@
 package com.example.campusrepair.controller;
 
-import com.example.campusrepair.exception.ErrorCode;
 import com.example.campusrepair.entity.FileObject;
-import com.example.campusrepair.exception.AuthException;
-import com.example.campusrepair.repository.RepairOrderRepository;
-import com.example.campusrepair.config.AuthContext;
+import com.example.campusrepair.security.FileAccessGuard;
 import com.example.campusrepair.security.RequirePermission;
 import com.example.campusrepair.service.FileStorageService;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -27,7 +25,7 @@ import java.util.Map;
  *
  * @Description 大文件分片上传（init/chunk/complete 三段式）与
  *              小文件批量上传/打包下载两类接口的 HTTP 入口。
- * @Author 开璐瑶
+ * @Author fastwind-1000
  * @Date 2026-10-27
  * @Version 1.0
  */
@@ -37,7 +35,7 @@ import java.util.Map;
 public class FileController {
 
     private final FileStorageService fileStorageService;
-    private final RepairOrderRepository repairOrderRepository;
+    private final FileAccessGuard fileAccessGuard;
 
     /** ---------- 大文件：分片上传 ---------- */
 
@@ -46,7 +44,7 @@ public class FileController {
     @RequirePermission("file:upload")
     public Map<String, String> initMultipart(@RequestParam String fileName,
                                              @RequestParam(required = false) Long orderId) {
-        assertOrderOwnerIfStudent(orderId);
+        fileAccessGuard.assertOrderWritable(orderId);
         return fileStorageService.initMultipartUpload(fileName, orderId);
     }
 
@@ -65,7 +63,7 @@ public class FileController {
     public FileObject completeMultipart(@PathVariable String uploadId,
                                         @RequestParam(required = false) Long orderId,
                                         @RequestParam(required = false) String md5) {
-        assertOrderOwnerIfStudent(orderId);
+        fileAccessGuard.assertOrderWritable(orderId);
         return fileStorageService.completeMultipartUpload(uploadId, orderId, md5);
     }
 
@@ -78,7 +76,7 @@ public class FileController {
     public Map<String, Object> checkInstant(@RequestParam String md5,
                                             @RequestParam(required = false) String fileName,
                                             @RequestParam(required = false) Long orderId) {
-        assertOrderOwnerIfStudent(orderId);
+        fileAccessGuard.assertOrderWritable(orderId);
         return fileStorageService.checkInstantUpload(md5, fileName, orderId);
     }
 
@@ -92,7 +90,7 @@ public class FileController {
     @RequirePermission("file:upload")
     public List<FileObject> batchUpload(@RequestParam("files") List<MultipartFile> files,
                                         @RequestParam(required = false) Long orderId) {
-        assertOrderOwnerIfStudent(orderId);
+        fileAccessGuard.assertOrderWritable(orderId);
         if (files == null || files.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "files 字段为空");
         }
@@ -105,7 +103,7 @@ public class FileController {
     @GetMapping("/order/{orderId}")
     @RequirePermission("file:read")
     public List<FileObject> listByOrder(@PathVariable Long orderId) {
-        assertOrderOwnerIfStudent(orderId);
+        fileAccessGuard.assertOrderReadable(orderId);
         return fileStorageService.listByOrder(orderId);
     }
 
@@ -130,16 +128,21 @@ public class FileController {
         }
         fileStorageService.downloadZip(idList, response);
     }
-    private void assertOrderOwnerIfStudent(Long orderId) {
-        if (orderId == null) return;
-        var roles = AuthContext.roles();
-        if (roles.contains("ADMIN") || roles.contains("MAINTAINER")) return;
-        if (roles.contains("STUDENT")) {
-            var order = repairOrderRepository.findById(orderId).orElse(null);
-            if (order == null || !AuthContext.userId().equals(order.getStudentId())) {
-                throw AuthException.forbidden("无权操作该工单文件", ErrorCode.ORDER_ACCESS_DENIED, "ORDER");
-            }
-        }
+
+    /** ---------- 删除 ---------- */
+
+    /**
+     * 删除附件。
+     *
+     * <p>权限复用 file:upload（方案二：能上传就能删，不新增权限点，数据库零改动）；
+     * 归属校验在服务层执行，学生只能删自己工单的附件。
+     * 物理对象仅在"没有其他记录引用"时才真正删除——秒传去重会让多条元数据共享 objectKey。</p>
+     */
+    @DeleteMapping("/{fileId}")
+    @RequirePermission("file:upload")
+    public Map<String, Object> delete(@PathVariable Long fileId) {
+        fileStorageService.deleteFile(fileId);
+        return Map.of("deleted", true, "fileId", fileId);
     }
 
 }

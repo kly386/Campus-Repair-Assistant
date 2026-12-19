@@ -22,6 +22,7 @@ import com.example.campusrepair.service.diagnosis.DiagnosisMode;
 import com.example.campusrepair.service.diagnosis.DiagnosisModeResolver;
 import com.example.campusrepair.service.diagnosis.DiagnosisQuestionPlanner;
 import com.example.campusrepair.service.diagnosis.DiagnosisSafetyGuard;
+import com.example.campusrepair.service.diagnosis.EvidenceRelevanceFilter;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -35,6 +36,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -93,6 +95,17 @@ public class DiagnosisEngine {
                     + "更稳妥的做法是直接提交报修，把你刚刚试过的情况和现象一起写上，方便师傅快点定位。";
 
     private static final String CLOSING_TIP = "好嘞，那你先这样试试。有变化的话随时跟我说；要是还没好，直接报修也行。";
+
+    /** 检索结果全部被相关性门控过滤时的无命中兜底，明确区分“知识库结论”和“一般建议” */
+    private static final String NO_RELEVANT_EVIDENCE_TIP =
+            "我这边在知识库里暂时没找到和这个情况特别匹配的处理办法，下面的说法只能当一般性建议："
+                    + "先别自己拆装或勉强处理；如果影响正常使用，或者出现松动、漏水、漏电等情况，"
+                    + "直接联系宿管或提交报修会更稳妥。";
+    /** 来源类型：文档分块（来自 kb_document_chunk） */
+    private static final String SOURCE_DOCUMENT = "DOCUMENT_CHUNK";
+
+    /** 漏水靠近插座/电器场景必须保留的安全提醒原句 */
+    private static final String ELECTRICAL_WATER_SAFETY_PHRASE = "不要触碰积水中的电器或插头";
 
     private final KnowledgeService knowledgeService;
     private final KnowledgeRetrievalService knowledgeRetrievalService;
@@ -242,6 +255,8 @@ public class DiagnosisEngine {
                     : knowledgeBaseRepository.findById(previousKbId)
                     .or(() -> knowledgeBaseRepository.findByIdAndIsDeletedFalse(previousKbId))
                     .orElse(null);
+            // 上一轮走的是文档分块时没有 matchedKbId，但仍需保留话题（设备+故障）用于追问
+            String previousQuestion = history.isEmpty() ? null : latestTurn(history).getQuestion();
             // 用户明确换了一个设备/故障（比如刚聊完热水器水温，又问宿舍跳闸），不要再往上一轮知识上靠。
             // 直接检索已经很有把握命中另一条知识时，也按新话题处理，避免被上一轮带偏。
             boolean explicitDifferentEquipment = isTopicSwitched(q, previousAssistantState, prevKb);
@@ -265,18 +280,25 @@ public class DiagnosisEngine {
                     result.setEvidence(buildEvidence(resolvedMatches));
                 }
             }
-            boolean needAnchor = !topicSwitched && !closing && previousKbId != null
+            boolean needAnchor = !topicSwitched && !closing
+                    && (previousKbId != null || (previousQuestion != null && !previousQuestion.isBlank()))
                     && (answeredPendingQuestion != null || contextFollowUp || looksLikeContextContinuation(q));
             if (needAnchor) {
                 String augmentedQuestion = buildFollowUpAugmentedQuestion(q, prevKb, previousAssistantState);
+                // 上一轮命中文档分块时没有知识条目可锚定，用上一轮原问题补回“漏水/插座”等话题词
+                if (prevKb == null && previousQuestion != null && !previousQuestion.isBlank()) {
+                    augmentedQuestion = previousQuestion + " " + augmentedQuestion;
+                }
                 if (answeredPendingQuestion != null && !answeredPendingQuestion.isBlank()) {
                     augmentedQuestion = augmentedQuestion + " " + answeredPendingQuestion;
                 }
                 List<DiagnosisResult.Match> augmented = knowledgeRetrievalService.search(augmentedQuestion, userId, conversationId, null);
                 DiagnosisResult.Match currentTop = resolvedMatches.isEmpty() ? null : resolvedMatches.get(0);
                 DiagnosisResult.Match augmentedTop = augmented.isEmpty() ? null : augmented.get(0);
-                boolean currentIsPrevKb = currentTop != null && previousKbId.equals(currentTop.getId());
-                boolean augmentedHasPrevKb = augmented.stream().anyMatch(m -> m != null && previousKbId.equals(m.getId()));
+                boolean currentIsPrevKb = currentTop != null && previousKbId != null
+                        && previousKbId.equals(currentTop.getId());
+                boolean augmentedHasPrevKb = previousKbId != null && augmented.stream()
+                        .anyMatch(m -> m != null && previousKbId.equals(m.getId()));
                 boolean currentConfident = currentTop != null && currentTop.getSimilarity() != null && currentTop.getSimilarity() >= 0.78;
                 boolean shouldUseAugmented = false;
                 if (answeredPendingQuestion != null) {
@@ -333,7 +355,46 @@ public class DiagnosisEngine {
                 }
             }
 
+            // 生成/证据层相关性门控：低相关跨领域分块和无关知识条目不得进入 prompt、安全提醒与 citations。
+            // 只影响本轮诊断的生成与引用，不改变 KnowledgeRetrievalService / Reranker 的召回与排序。
+            String relevanceQuery = buildRelevanceQuery(
+                    diagnosisQuestion, previousQuestion, prevKb, previousAssistantState,
+                    topicSwitched, answeredPendingQuestion, contextFollowUp || needAnchor);
+            List<DiagnosisResult.Match> relevantMatches =
+                    EvidenceRelevanceFilter.filter(relevanceQuery, resolvedMatches);
+            if (relevantMatches.size() != resolvedMatches.size()) {
+                DiagnosisResult.Match oldTop = resolvedMatches.isEmpty() ? null : resolvedMatches.get(0);
+                resolvedMatches = relevantMatches;
+                result.setMatches(resolvedMatches);
+                result.setEvidence(buildEvidence(resolvedMatches));
+                if (resolvedMatches.isEmpty()) {
+                    result.setCategoryId(null);
+                    result.setConfidenceScore(null);
+                    result.setConfidenceLevel("NONE");
+                    result.setAnswer(NO_RELEVANT_EVIDENCE_TIP);
+                    result.setDiagnosisMode("REPAIR_REDIRECT");
+                    result.setNextAction("REDIRECT_REPAIR");
+                    fallback = NO_RELEVANT_EVIDENCE_TIP;
+                } else {
+                    DiagnosisResult.Match newTop = resolvedMatches.get(0);
+                    result.setCategoryId(newTop.getCategoryId());
+                    result.setConfidenceScore(newTop.getSimilarity());
+                    if (newTop.getAnswer() != null && !newTop.getAnswer().isBlank()) {
+                        result.setAnswer(newTop.getAnswer());
+                    }
+                    if (oldTop == null
+                            || !Objects.equals(oldTop.getId(), newTop.getId())
+                            || !Objects.equals(oldTop.getSourceType(), newTop.getSourceType())) {
+                        result.setConfidenceLevel(null);
+                    }
+                    fallback = result.getAnswer() == null ? "" : result.getAnswer();
+                }
+            }
+
             final List<DiagnosisResult.Match> matches = resolvedMatches;
+            boolean electricalWaterAlert = !closing && matches != null && !matches.isEmpty()
+                    && hasElectricalWaterSafety(matches)
+                    && hasElectricalWaterContext(relevanceQuery);
 
             boolean needsContext = !closing && !triedBefore && !hasHistory
                     && matches.isEmpty() && followUpPhrase;
@@ -381,7 +442,7 @@ public class DiagnosisEngine {
                 restoreAskedSlots(ctx, previousAssistantState);
             }
             if (!matches.isEmpty()) {
-                ctx.setSelectedKnowledgeId(matches.get(0).getId());
+                ctx.setSelectedKnowledgeId(knowledgeIdOf(matches.get(0)));
             }
             questionPlanner.updateContext(ctx, q, topicSwitched ? List.of() : history);
             questionPlanner.applyPendingAnswer(ctx, q, answeredPendingQuestion);
@@ -465,7 +526,7 @@ public class DiagnosisEngine {
                     chatStreamService.streamChat(
                             systemPrompt(mode, askOne, answeredPendingQuestion != null),
                             buildUserPrompt(diagnosisQuestion, matches, history, triedBefore, answeredPendingQuestion, pendingQuestion, ctx,
-                                    topKnowledge, studentSteps),
+                                    topKnowledge, studentSteps, electricalWaterAlert),
                             token -> {
                                 if (abortHandle.isAborted()) {
                                     throw new AbortException();
@@ -490,18 +551,31 @@ public class DiagnosisEngine {
                 }
             }
 
-            String finalAnswer = softenChatText(sanitizeAssistantText(fullAnswer.toString()));
+            String baseAnswer = softenChatText(sanitizeAssistantText(fullAnswer.toString()));
+            // 涉及“漏水靠近插座/电器”的用电安全时，关键安全提醒不能因模型改写而丢失；
+            // 只有当前话题确实与水电安全相关且证据通过相关性门控时才补标准提醒，避免跨领域串台。
+            String finalAnswer = electricalWaterAlert
+                    && !baseAnswer.contains(ELECTRICAL_WATER_SAFETY_PHRASE)
+                    ? "先提醒一句：" + ELECTRICAL_WATER_SAFETY_PHRASE + "。\n" + baseAnswer
+                    : baseAnswer;
             try {
                 diagnosisSessionRepository.findById(result.getSessionId()).ifPresent(session -> {
                     session.setAnswer(finalAnswer);
                     if (!matches.isEmpty()) {
                         DiagnosisResult.Match top = matches.get(0);
-                        session.setMatchedKbId(top.getId());
+                        session.setMatchedKbId(knowledgeIdOf(top));
                         session.setCategoryId(top.getCategoryId());
                         if (top.getSimilarity() != null) {
                             session.setSimilarity(java.math.BigDecimal.valueOf(top.getSimilarity())
                                     .setScale(3, java.math.RoundingMode.HALF_UP));
+                        } else {
+                            session.setSimilarity(null);
                         }
+                    } else {
+                        // 原检索 top 被相关性门控过滤掉后，必须清掉 KnowledgeServiceImpl 预写的错配锚点。
+                        session.setMatchedKbId(null);
+                        session.setCategoryId(null);
+                        session.setSimilarity(null);
                     }
                     diagnosisSessionRepository.save(session);
                 });
@@ -526,7 +600,7 @@ public class DiagnosisEngine {
             structuredData.put("emergencyLevel",
                     ctx.isEmergency() || safety.blocked() ? "HIGH" : result.getEmergencyLevel());
             structuredData.put("matchedKbId",
-                    hideMatches || matches.isEmpty() ? null : matches.get(0).getId());
+                    hideMatches || matches.isEmpty() ? null : knowledgeIdOf(matches.get(0)));
             structuredData.put("categoryId", result.getCategoryId());
             structuredData.put("attemptedSteps", attemptedSteps(history, triedBefore || repairFollowUp));
             structuredData.put("emergency", ctx.isEmergency() || safety.blocked());
@@ -569,7 +643,7 @@ public class DiagnosisEngine {
             done.put("suggestions", suggestions);
             done.put("categoryId", result.getCategoryId());
             done.put("emergencyLevel", ctx.isEmergency() || safety.blocked() ? "HIGH" : result.getEmergencyLevel());
-            done.put("matchedKbId", hideMatches || matches.isEmpty() ? null : matches.get(0).getId());
+            done.put("matchedKbId", hideMatches || matches.isEmpty() ? null : knowledgeIdOf(matches.get(0)));
             done.put("attemptedSteps", attemptedSteps(history, triedBefore || repairFollowUp));
             sink.emit("done", done);
             sink.complete();
@@ -676,7 +750,8 @@ public class DiagnosisEngine {
     }
 
     private KnowledgeBase fillFromKnowledge(DiagnosisContext ctx, List<DiagnosisResult.Match> matches) {
-        if (matches == null || matches.isEmpty() || matches.get(0).getId() == null) {
+        if (matches == null || matches.isEmpty() || isDocumentMatch(matches.get(0))
+                || matches.get(0).getId() == null) {
             return null;
         }
         return knowledgeBaseRepository.findByIdAndIsDeletedFalse(matches.get(0).getId()).map(kb -> {
@@ -822,6 +897,70 @@ public class DiagnosisEngine {
         return false;
     }
 
+    /** 资料里是否包含“积水挨着插座/电器”的用电安全处理，用于强制保留关键安全提醒 */
+    private boolean hasElectricalWaterSafety(List<DiagnosisResult.Match> matches) {
+        if (matches == null || matches.isEmpty()) return false;
+        for (DiagnosisResult.Match m : matches) {
+            if (m == null) continue;
+            String text = nullToEmpty(m.getAnswer()) + "\n" + nullToEmpty(m.getSectionTitle());
+            if (text.contains("积水")
+                    && containsAny(text, List.of("插座", "插头", "电器", "触电"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 当前话题本身是否涉及用水/用电安全，防止跨领域证据触发安全提醒 */
+    private boolean hasElectricalWaterContext(String text) {
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        return containsAny(text, List.of(
+                "漏水", "积水", "滴水", "渗水", "漫水", "浸水", "水浸", "水淹",
+                "插座", "插头", "漏电", "触电", "电器", "用电"));
+    }
+
+    /** 追问/待确认回答需要带上一轮设备与话题；明确换话题时不继承上一轮上下文 */
+    private String buildRelevanceQuery(String diagnosisQuestion,
+                                       String previousQuestion,
+                                       KnowledgeBase prevKb,
+                                       Map<String, Object> previousAssistantState,
+                                       boolean topicSwitched,
+                                       String answeredPendingQuestion,
+                                       boolean anchored) {
+        String current = diagnosisQuestion == null ? "" : diagnosisQuestion.trim();
+        boolean includeContext = !topicSwitched && (anchored || answeredPendingQuestion != null);
+        if (!includeContext) {
+            return current;
+        }
+        StringBuilder sb = new StringBuilder();
+        if (prevKb != null) {
+            appendPart(sb, prevKb.getTitle());
+            appendPart(sb, prevKb.getQuestion());
+            appendPart(sb, prevKb.getEquipmentType());
+            appendPart(sb, prevKb.getFaultType());
+        }
+        if (previousAssistantState != null) {
+            appendPart(sb, stateText(previousAssistantState, "equipmentType"));
+            appendPart(sb, stateText(previousAssistantState, "faultType"));
+        }
+        appendPart(sb, previousQuestion);
+        appendPart(sb, answeredPendingQuestion);
+        appendPart(sb, current);
+        return sb.toString().trim();
+    }
+
+    private void appendPart(StringBuilder sb, String part) {
+        if (part == null || part.isBlank()) {
+            return;
+        }
+        if (sb.length() > 0) {
+            sb.append(' ');
+        }
+        sb.append(part.trim());
+    }
+
     private List<DiagnosisResult.Match> augmentedContextSearch(String question,
                                                                List<DiagnosisSession> history,
                                                                Long userId,
@@ -893,7 +1032,8 @@ public class DiagnosisEngine {
     private String buildUserPrompt(String question, List<DiagnosisResult.Match> matches,
                                    List<DiagnosisSession> history, boolean triedBefore,
                                    String answeredPendingQuestion, String pendingQuestion, DiagnosisContext ctx,
-                                   KnowledgeBase topKnowledge, List<KnowledgeStep> studentSteps) {
+                                   KnowledgeBase topKnowledge, List<KnowledgeStep> studentSteps,
+                                   boolean electricalWaterAlert) {
         StringBuilder sb = new StringBuilder();
         sb.append("学生本轮说：").append(question).append("\n\n");
         if (answeredPendingQuestion != null && !answeredPendingQuestion.isBlank()) {
@@ -949,9 +1089,17 @@ public class DiagnosisEngine {
         if (pendingQuestion != null) {
             sb.append("本轮只能追问这一个问题（用自然口吻问，意思保持一致）：").append(pendingQuestion).append("\n");
         }
-        sb.append("\n知识库依据（只能基于这些，不要编，也不要整段照抄；用你自己的话概括）：\n");
+        sb.append("\n知识库/文档依据（优先使用这些内容；不要编造资料里没有的结论，也不要整段照抄）：\n");
         for (int i = 0; i < Math.min(matches.size(), 3); i++) {
             DiagnosisResult.Match m = matches.get(i);
+            if (isDocumentMatch(m)) {
+                sb.append("【知识来源】").append(nullToEmpty(m.getDocumentName())).append("\n");
+                if (m.getSectionTitle() != null && !m.getSectionTitle().isBlank()) {
+                    sb.append("【章节】").append(m.getSectionTitle().trim()).append("\n");
+                }
+                sb.append("【正文】").append(abbrev(nullToEmpty(m.getAnswer()).trim(), 600)).append("\n\n");
+                continue;
+            }
             sb.append("[").append(i + 1).append("] ").append(nullToEmpty(m.getTitle())).append("\n");
             sb.append("问题：").append(nullToEmpty(m.getQuestion())).append("\n");
             if (topKnowledge != null && topKnowledge.getId() != null
@@ -963,6 +1111,12 @@ public class DiagnosisEngine {
                     sb.append("可能原因：").append(topKnowledge.getPossibleCauses().trim()).append("\n");
                 }
             }
+        }
+        sb.append("\n回答要求：优先依据上面的检索资料作答；资料没有覆盖的内容不要伪装成知识库结论；");
+        sb.append("资料不足时可以给一般性建议，但要明确说明“知识库里暂时没有对应的处理办法，以下只是一般性建议”。");
+        sb.append("不要把与当前设备或故障现象无关的资料当成依据；多条资料冲突时分别说明来源。\n");
+        if (electricalWaterAlert) {
+            sb.append("资料里包含积水靠近插座/电器的安全处理。回答里必须出现“不要触碰积水中的电器或插头”这句话（可用口语衔接），先把这条安全提醒说清楚，再继续给建议或追问。\n");
         }
         sb.append("\n请直接给用户回复（口语化、自然、简短，像微信聊天）。不要输出“成功判据/知识库依据/置信度/模式”等内部词，不要用表格、标题或编号列表。");
         return sb.toString();
@@ -1084,7 +1238,7 @@ public class DiagnosisEngine {
         return text == null ? "" : text;
     }
 
-    /** 引用卡片只带标题和短摘要，避免把整段答案再推一遍 */
+    /** 引用卡片只带标题和短摘要，避免把整段答案再推一遍；文档命中额外带来源定位 */
     private Map<String, Object> briefMatch(DiagnosisResult.Match m) {
         Map<String, Object> brief = new HashMap<>();
         String snippet = safeCitationText(m);
@@ -1094,11 +1248,23 @@ public class DiagnosisEngine {
         brief.put("similarity", m.getSimilarity());
         brief.put("answer", snippet);
         brief.put("snippet", snippet);
+        brief.put("sourceType", m.getSourceType() == null ? "KNOWLEDGE_BASE" : m.getSourceType());
+        if (isDocumentMatch(m)) {
+            brief.put("chunkId", m.getChunkId());
+            brief.put("documentId", m.getDocumentId());
+            brief.put("documentName", m.getDocumentName());
+            brief.put("pageNumber", m.getPageNumber());
+            brief.put("sectionTitle", m.getSectionTitle());
+        }
         return brief;
     }
 
     private String safeCitationText(DiagnosisResult.Match match) {
         String text = match.getQuestion();
+        // 文档分块的 question 是章节名，真正的正文在 answer 里；引用卡片要展示正文
+        if (isDocumentMatch(match) && match.getAnswer() != null && !match.getAnswer().isBlank()) {
+            text = match.getAnswer();
+        }
         if (text == null || text.isBlank()) {
             text = match.getTitle();
         }
@@ -1232,8 +1398,13 @@ public class DiagnosisEngine {
         if ("REPAIR_REDIRECT".equalsIgnoreCase(diagnosisMode)) return true;
         if (history == null || history.isEmpty()) return false;
         String answer = latestTurn(history).getAnswer();
-        return answer != null
-                && (answer.contains("报修") && (answer.contains("提交") || answer.contains("直接") || answer.contains("联系宿管")));
+        if (answer == null || !answer.contains("报修")) return false;
+        // 只认“明确把用户导向报修”的说法。
+        // 不能用 answer.contains("直接") 这类宽泛词判定：追问句里的“也可以直接告诉我”会误伤，
+        // 导致下一轮正常的追问回答被当成“上次已经建议报修”而直接切到报修分流。
+        return containsAny(answer, List.of(
+                "提交报修", "直接报修", "去报修", "走报修", "报修单", "报修处理",
+                "联系宿管报修", "找宿管报修", "建议报修", "点击报修"));
     }
 
     private List<Map<String, Object>> evidencePayload(DiagnosisResult result, List<DiagnosisResult.Match> matches) {
@@ -1243,11 +1414,19 @@ public class DiagnosisEngine {
             if (matches == null) return list;
             for (DiagnosisResult.Match m : matches) {
                 Map<String, Object> e = new HashMap<>();
-                e.put("knowledgeId", m.getId());
+                boolean document = isDocumentMatch(m);
+                e.put("knowledgeId", document ? null : m.getId());
                 e.put("title", m.getTitle());
                 e.put("snippet", safeCitationText(m));
                 e.put("similarity", m.getSimilarity());
-                e.put("sourceType", "KNOWLEDGE_BASE");
+                e.put("sourceType", document ? SOURCE_DOCUMENT : "KNOWLEDGE_BASE");
+                if (document) {
+                    e.put("chunkId", m.getChunkId());
+                    e.put("documentId", m.getDocumentId());
+                    e.put("documentName", m.getDocumentName());
+                    e.put("pageNumber", m.getPageNumber());
+                    e.put("sectionTitle", m.getSectionTitle());
+                }
                 list.add(e);
             }
             return list;
@@ -1263,6 +1442,13 @@ public class DiagnosisEngine {
                     matchFromEvidence(ev)));
             e.put("similarity", ev.getSimilarity());
             e.put("sourceType", ev.getSourceType());
+            if (SOURCE_DOCUMENT.equals(ev.getSourceType())) {
+                e.put("chunkId", ev.getChunkId());
+                e.put("documentId", ev.getDocumentId());
+                e.put("documentName", ev.getDocumentName());
+                e.put("pageNumber", ev.getPageNumber());
+                e.put("sectionTitle", ev.getSectionTitle());
+            }
             list.add(e);
         }
         return list;
@@ -1330,16 +1516,33 @@ public class DiagnosisEngine {
         List<DiagnosisResult.Evidence> list = new ArrayList<>();
         for (DiagnosisResult.Match m : matches) {
             DiagnosisResult.Evidence e = new DiagnosisResult.Evidence();
-            e.setKnowledgeId(m.getId());
+            boolean document = isDocumentMatch(m);
+            e.setKnowledgeId(document ? null : m.getId());
             e.setTitle(m.getTitle());
-            e.setSourceType("KNOWLEDGE_BASE");
+            e.setSourceType(document ? SOURCE_DOCUMENT : "KNOWLEDGE_BASE");
             e.setSimilarity(m.getSimilarity());
             String snippet = m.getAnswer();
             if (snippet != null && snippet.length() > 120) snippet = snippet.substring(0, 120) + "...";
             e.setSnippet(snippet);
+            if (document) {
+                e.setChunkId(m.getChunkId());
+                e.setDocumentId(m.getDocumentId());
+                e.setDocumentName(m.getDocumentName());
+                e.setPageNumber(m.getPageNumber());
+                e.setSectionTitle(m.getSectionTitle());
+            }
             list.add(e);
         }
         return list;
+    }
+
+    private boolean isDocumentMatch(DiagnosisResult.Match match) {
+        return match != null && SOURCE_DOCUMENT.equals(match.getSourceType());
+    }
+
+    /** 文档命中没有 knowledge_base 主键，不能把它当知识 ID 回填会话 */
+    private Long knowledgeIdOf(DiagnosisResult.Match match) {
+        return match == null || isDocumentMatch(match) ? null : match.getId();
     }
 
     private boolean containsReasoningDisclosure(String text) {

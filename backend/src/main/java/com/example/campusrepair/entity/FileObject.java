@@ -11,7 +11,7 @@ import java.time.LocalDateTime;
  *              大文件分片上传完成后合并写入），文件内容保存在阿里云 OSS，
  *              本表只存"文件在 OSS 的地址 + 工单关联关系"。
  *              对应 file_object 表。
- * @Author 开璐瑶
+ * @Author fastwind-1000
  * @Date 2026-10-27
  * @Version 1.0
  */

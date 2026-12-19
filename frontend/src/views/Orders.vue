@@ -56,7 +56,7 @@
         <el-table-column label="提交时间" width="160">
           <template #default="{ row }">{{ fmtTime(row.gmtCreate) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="300" fixed="right" align="center">
+        <el-table-column label="操作" width="360" fixed="right" align="center">
           <template #default="{ row }">
             <el-button type="primary" link @click="openDetail(row)">详情</el-button>
             <el-button type="primary" link @click="openProgress(row)">进度</el-button>
@@ -68,6 +68,8 @@
             </template>
             <el-button v-if="row.status === 'COMPLETED' && canEvaluate" v-permission="'order:evaluate'"
                        type="success" link @click="openEvaluation(row)">评价</el-button>
+            <el-button v-if="canReschedule(row.status)" v-permission="'dispatch:reschedule'" type="warning" link
+                       :loading="actingId === row.id" @click="openReschedule(row)">改约</el-button>
             <el-button v-if="canCancel(row.status)" v-permission="'order:progress'" type="danger" link
                        :loading="actingId === row.id" @click="cancelOrder(row)">取消</el-button>
           </template>
@@ -134,6 +136,27 @@
       </template>
     </el-drawer>
 
+    <el-dialog v-model="rescheduleVisible" title="工单改约" width="460px">
+      <el-form label-width="96px">
+        <el-form-item label="工单号">
+          <span>{{ rescheduleOrder?.orderNo }}</span>
+        </el-form-item>
+        <el-form-item label="当前预约">
+          <span>{{ fmtTime(rescheduleOrder?.appointmentTime) }}</span>
+        </el-form-item>
+        <el-form-item label="新预约时间" required>
+          <el-date-picker v-model="rescheduleTime" type="datetime" value-format="YYYY-MM-DDTHH:mm:ss"
+                          placeholder="选择新的预约时间" style="width: 100%" />
+        </el-form-item>
+      </el-form>
+      <el-alert type="info" :closable="false" show-icon
+                title="改约会自动检测师傅时段冲突；有师傅时保留原师傅，无师傅时重新自动派单。" />
+      <template #footer>
+        <el-button @click="rescheduleVisible = false">取消</el-button>
+        <el-button type="primary" :loading="rescheduling" @click="doReschedule">确认改约</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="evaluationVisible" title="服务评价" width="460px">
       <template v-if="evaluationOrder">
         <div v-if="existingEvaluation" class="evaluation-readonly">
@@ -172,6 +195,7 @@ import { computed, onMounted, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Search } from '@element-plus/icons-vue';
 import { listOrdersByStatus, listOrdersByStudent, fetchOrderProgress, transitionOrder } from '../api/orders';
+import { reschedule } from '../api/dispatch';
 import { fetchOrderEvaluation, submitEvaluation } from '../api/evaluations';
 import { authState, hasPermission } from '../auth/session';
 import { formatApiError } from '../api/http';
@@ -201,6 +225,11 @@ const currentOrder = ref(null);
 const currentEvaluation = ref(null);
 const timeline = ref([]);
 const allowedNextStatuses = ref([]);
+
+const rescheduleVisible = ref(false);
+const rescheduling = ref(false);
+const rescheduleOrder = ref(null);
+const rescheduleTime = ref('');
 
 const evaluationVisible = ref(false);
 const evaluationSubmitting = ref(false);
@@ -250,6 +279,7 @@ function timelineTitle(item) {
     : `创建工单：${statusText(item.toStatus)}`;
 }
 function canCancel(status) { return ['SUBMITTED', 'ASSIGNED', 'ON_THE_WAY', 'PROCESSING'].includes(status); }
+function canReschedule(status) { return ['SUBMITTED', 'ASSIGNED', 'RESCHEDULED'].includes(status); }
 function openDetail(row) {
   current.value = row;
   detailVisible.value = true;
@@ -400,9 +430,41 @@ async function cancelOrder(row) {
   }
 }
 
+function openReschedule(row) {
+  rescheduleOrder.value = row;
+  rescheduleTime.value = row?.appointmentTime || '';
+  rescheduleVisible.value = true;
+}
+
+async function doReschedule() {
+  if (!rescheduleOrder.value) return;
+  if (!rescheduleTime.value) {
+    ElMessage.warning('请选择新的预约时间');
+    return;
+  }
+  rescheduling.value = true;
+  try {
+    await reschedule(rescheduleOrder.value.id, rescheduleTime.value);
+    ElMessage.success('改约成功（已通过冲突检测）');
+    rescheduleVisible.value = false;
+    await load();
+    if (drawerVisible.value) {
+      await openProgress({ ...rescheduleOrder.value });
+    }
+  } catch (error) {
+    ElMessage.error(formatApiError(error));
+  } finally {
+    rescheduling.value = false;
+  }
+}
+
 async function applyNextStatus(target) {
   if (!currentOrder.value) return;
   const row = currentOrder.value;
+  if (target === 'RESCHEDULED') {
+    openReschedule(row);
+    return;
+  }
   if (target === 'COMPLETED') {
     await acceptOrder(row);
     return;

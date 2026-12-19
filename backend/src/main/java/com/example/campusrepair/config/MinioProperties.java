@@ -9,7 +9,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @Description 从 application.properties 注入 MinIO 连接参数。
  *              本地演示账号与 campus-minio 容器的 MINIO_ROOT_USER/PASSWORD 对齐，
  *              因此克隆仓库即可用；正式环境用环境变量 MINIO_* 覆盖，禁止将真实密钥写进仓库。
- * @Author 开璐瑶
+ * @Author fastwind-1000
  * @Date 2026-10-31
  * @Version 1.0
  */

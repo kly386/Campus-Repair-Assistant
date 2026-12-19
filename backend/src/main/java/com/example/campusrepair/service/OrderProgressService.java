@@ -23,6 +23,19 @@ public interface OrderProgressService {
     /** 调度派单成功后登记 SUBMITTED → ASSIGNED，保证派单也进入统一日志和通知。 */
     void recordAssignment(Long orderId, Long workerId, String reason, String requestKey);
 
+    /**
+     * 改约成功后登记 RESCHEDULED 事件：时间线依次出现「原状态 → 已改约 → 最终状态」，
+     * 并向学生和师傅发送改约通知。最终状态由调用方先落库（有师傅 ASSIGNED / 无师傅 SUBMITTED）。
+     *
+     * @param orderId    工单ID
+     * @param fromStatus 改约前状态
+     * @param toStatus   改约后最终状态
+     * @param remark     改约说明
+     * @param requestKey 幂等键
+     */
+    void recordReschedule(Long orderId, String fromStatus, String toStatus,
+                          String remark, String requestKey);
+
     /** 当前用户最近 50 条通知和未读数。 */
     NotificationSummary myNotifications();
 

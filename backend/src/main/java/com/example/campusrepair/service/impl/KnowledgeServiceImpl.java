@@ -19,6 +19,7 @@ import com.example.campusrepair.service.DiagnosisRules;
 import com.example.campusrepair.service.AiMultimodalService;
 import com.example.campusrepair.service.KnowledgeService;
 import com.example.campusrepair.service.KnowledgeVectorCache;
+import com.example.campusrepair.service.diagnosis.EvidenceRelevanceFilter;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -284,10 +285,10 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         }
 
         DiagnosisResult result = new DiagnosisResult();
+        // 统一走检索服务：非 hybrid 时它内部仍用内存向量 + LIKE，但会补上文档分块兜底
         List<DiagnosisResult.Match> matches = nonRepairImage ? List.of()
-                : (ragProperties.isHybridEnabled()
-                ? knowledgeRetrievalService.search(diagnosisQuestion, userId, conversationId, null)
-                : knowledgeVectorCache.search(diagnosisQuestion));
+                : EvidenceRelevanceFilter.filter(diagnosisQuestion,
+                        knowledgeRetrievalService.search(diagnosisQuestion, userId, conversationId, null));
         boolean vectorMode = matches.stream().anyMatch(m -> m.getSimilarity() != null);
         String mode = nonRepairImage ? "IMAGE"
                 : (ragProperties.isHybridEnabled() ? "HYBRID" : (vectorMode ? "VECTOR" : "LIKE"));
@@ -346,8 +347,11 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         session.setEmergencyLevel(emergencyLevel);
         if (!matches.isEmpty()) {
             DiagnosisResult.Match top = matches.get(0);
-            session.setMatchedKbId(top.getId());
-            session.setCategoryId(top.getCategoryId());
+            // 文档分块的 id 是 chunkId，不能写进 matched_kb_id（会污染下一轮的追问锚定）
+            if (!"DOCUMENT_CHUNK".equals(top.getSourceType())) {
+                session.setMatchedKbId(top.getId());
+                session.setCategoryId(top.getCategoryId());
+            }
             if (top.getSimilarity() != null) {
                 session.setSimilarity(java.math.BigDecimal.valueOf(top.getSimilarity())
                         .setScale(3, java.math.RoundingMode.HALF_UP));
@@ -640,8 +644,15 @@ public class KnowledgeServiceImpl implements KnowledgeService {
             DiagnosisResult.Evidence e = new DiagnosisResult.Evidence();
             e.setKnowledgeId(m.getId());
             e.setTitle(m.getTitle());
-            e.setSourceType("KNOWLEDGE_BASE");
+            e.setSourceType(m.getSourceType() == null ? "KNOWLEDGE_BASE" : m.getSourceType());
             e.setSimilarity(m.getSimilarity());
+            if ("DOCUMENT_CHUNK".equals(m.getSourceType())) {
+                e.setChunkId(m.getChunkId());
+                e.setDocumentId(m.getDocumentId());
+                e.setDocumentName(m.getDocumentName());
+                e.setPageNumber(m.getPageNumber());
+                e.setSectionTitle(m.getSectionTitle());
+            }
             String snippet = m.getAnswer();
             if (snippet != null && snippet.length() > 120) snippet = snippet.substring(0, 120) + "…";
             e.setSnippet(snippet);
