@@ -18,41 +18,85 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 分块实现：去页眉页脚 → 句级切分 → 目标长度聚合 → 句边界重叠。
+ * 结构感知分块实现。
  *
- * <p>默认目标 800 字符、上限 1200、重叠 100，可通过 app.kb.chunk.* 调整。
+ * <p>处理顺序：去页眉页脚/页码 → 过滤封面、修订记录、目录 → 识别章节层级 →
+ * 按章节聚合文本/代码/表格块 → 文本按完整段落与句子切分，代码按完整方法/逻辑块切分并保留缩进，
+ * 仅在长文本同一段落内部按句边界保留小段语义重叠。
+ *
+ * <p>与旧版按页切分不同，本实现会把跨页的同一章节合并后再切分，目录页和封面不会进入向量库。
+ * DOCX 解析器会输出带 blockType 与完整章节路径的块，章节标题绑定到每个 Chunk 的 sectionTitle；
+ * PDF/Tika 仍按行识别标题与表格。表格行、图题/表题会保持完整结构。
+ *
+ * <p>默认目标 600 字符、上限 800、重叠 60，可通过 app.kb.chunk.* 调整；代码块/表格可适度突破目标长度。
  * 中文按字、英文按词估算 token，仅用于展示与排序，不参与精确计费。
  */
 @Slf4j
 @Service
 public class ChunkingServiceImpl implements ChunkingService {
 
-    /** 纯页码行：3 / - 3 - / 第 3 页 / Page 3 of 10 */
+    /** 纯页码行：3 / - 3 - / 第 3 页 / 第 3 页 共 26 页 / Page 3 of 10 */
     private static final Pattern PAGE_NUMBER_LINE = Pattern.compile(
-            "^(?:[-—\\s]*\\d+[-—\\s]*|第\\s*\\d+\\s*页(?:\\s*/\\s*共\\s*\\d+\\s*页)?|page\\s+\\d+(?:\\s+of\\s+\\d+)?)$",
+            "^(?:[-—\\s]*\\d+[-—\\s]*"
+                    + "|第\\s*\\d+\\s*页(?:\\s*[/／]?\\s*共\\s*\\d+\\s*页)?"
+                    + "|page\\s+\\d+(?:\\s+of\\s+\\d+)?)$",
             Pattern.CASE_INSENSITIVE);
+
+    /** 目录行：标题后跟点线/省略号/长空白，再接页码 */
+    private static final Pattern TOC_LINE = Pattern.compile(
+            "^.*(?:\\.{3,}|…{2,}|·{3,}|\\s{4,})\\s*\\d{1,4}\\s*$");
+
+    private static final Pattern TOC_TITLE = Pattern.compile(
+            "^\\s*(?:目\\s*录|contents?)\\s*$", Pattern.CASE_INSENSITIVE);
+
+    /** 第 3 章 / 第三章 / 第 3 节 */
+    private static final Pattern CHAPTER_HEADING = Pattern.compile(
+            "^第\\s*[一二三四五六七八九十百零〇0-9]+\\s*[章节篇部分]\\s*\\S.*$");
+
+    /** 3 静态设计 / 3.1 系统总体架构 / 1. AOP 概念与工程准备 */
+    private static final Pattern NUMBERED_HEADING = Pattern.compile(
+            "^(\\d+(?:\\.\\d+)*)(?:\\.\\s+|、\\s*|\\s+)(\\S.*)$");
+
+    /** 一、总体要求 */
+    private static final Pattern CN_NUMBERED_HEADING = Pattern.compile(
+            "^[一二三四五六七八九十]+[、.．]\\s*\\S.*$");
+
+    /** 附录 A 源码目录结构 */
+    private static final Pattern APPENDIX_HEADING = Pattern.compile(
+            "^附\\s*录\\s*[A-Za-z一二三四五六七八九十0-9]*\\s*\\S.*$",
+            Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern TABLE_CAPTION = Pattern.compile(
+            "^表\\s*\\d+(?:[.\\-]\\d+)*\\s*.*$", Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern FIGURE_CAPTION = Pattern.compile(
+            "^图\\s*\\d+(?:[.\\-]\\d+)*\\s*.*$", Pattern.CASE_INSENSITIVE);
+
+    private static final Pattern TABLE_ROW = Pattern.compile("^.*\\s\\|\\s.*$");
 
     private static final String TERMINATORS = "。！？!?；;";
 
-    @Value("${app.kb.chunk.target-chars:800}")
-    private int targetChars = 800;
-
-    @Value("${app.kb.chunk.max-chars:1200}")
-    private int maxChars = 1200;
-
-    @Value("${app.kb.chunk.overlap-chars:100}")
-    private int overlapChars = 100;
-
-    @Value("${app.kb.chunk.min-chars:40}")
-    private int minChars = 40;
-
-    /** 重叠片段最短长度，太短的重叠没有召回价值 */
     private static final int MIN_OVERLAP = 20;
-
     private static final int MAX_SECTION_TITLE_LENGTH = 255;
+    private static final int TOPIC_JDK = 1;
+    private static final int TOPIC_CGLIB = 2;
+    private static final Pattern TYPE_DECLARATION = Pattern.compile("\\b(?:class|interface|enum|record)\\b");
+
+    @Value("${app.kb.chunk.target-chars:600}")
+    private int targetChars = 600;
+
+    @Value("${app.kb.chunk.max-chars:800}")
+    private int maxChars = 800;
+
+    @Value("${app.kb.chunk.overlap-chars:60}")
+    private int overlapChars = 60;
+
+    @Value("${app.kb.chunk.min-chars:30}")
+    private int minChars = 30;
 
     @Override
     public List<ChunkDraft> chunk(ParsedDocument parsedDocument) {
@@ -62,108 +106,1047 @@ public class ChunkingServiceImpl implements ChunkingService {
         List<ParsedSegment> segments = parsedDocument.getSegments();
         stripRepeatedHeadersAndFooters(segments);
 
-        List<ChunkDraft> drafts = new ArrayList<>();
-        Set<String> seenHashes = new HashSet<>();
+        Set<Integer> skippedPages = detectSkippedPages(parsedDocument, segments);
+        List<Section> sections = buildSections(segments, skippedPages);
+        List<ChunkDraft> drafts = emitSections(sections);
+
+        // 防御性兜底：如果过滤后完全没有分块，但文档确实还有未跳过内容，则不再过滤重试一次。
+        // 目录/封面/修订记录全部被过滤时保持空结果，避免把目录重新写回知识库。
+        if (drafts.isEmpty() && hasUnskippedContent(segments, skippedPages) && !skippedPages.isEmpty()) {
+            log.warn("结构分块结果为空，回退为仅去页眉页脚的分块方式");
+            drafts = emitSections(buildSections(segments, Set.of()));
+        }
+        log.debug("分块完成 segments={} skippedPages={} chunks={}",
+                segments.size(), skippedPages.size(), drafts.size());
+        return drafts;
+    }
+
+    // ------------------------------------------------------------ 文档结构
+
+    /** 识别封面、修订记录、目录页；只跳过文档前部页面，避免误伤正文中的“目录”字样。 */
+    private Set<Integer> detectSkippedPages(ParsedDocument parsedDocument, List<ParsedSegment> segments) {
+        Set<Integer> skipped = new HashSet<>();
+        int totalPages = parsedDocument.getPageCount();
+        if (totalPages <= 0) {
+            totalPages = segments.stream()
+                    .map(ParsedSegment::getPageNumber)
+                    .filter(java.util.Objects::nonNull)
+                    .max(Integer::compareTo)
+                    .orElse(0);
+        }
         for (ParsedSegment segment : segments) {
+            Integer page = segment.getPageNumber();
+            if (page == null || segment.getText() == null) {
+                continue;
+            }
+            String text = segment.getText();
+            if (isCoverPage(text, page, totalPages)
+                    || isRevisionPage(text, page)
+                    || isTocPage(text)) {
+                skipped.add(page);
+            }
+        }
+        return skipped;
+    }
+
+    private boolean isCoverPage(String text, int page, int totalPages) {
+        if (page != 1 || totalPages < 3) {
+            return false;
+        }
+        String compact = text.replaceAll("\\s+", "");
+        if (compact.length() > 600) {
+            return false;
+        }
+        if (!containsAny(compact, List.of("说明书", "设计文档", "课程设计", "毕业设计",
+                "文档编号", "学号", "指导教师", "学院", "专业", "作者"))) {
+            return false;
+        }
+        return countSentenceEnds(text) <= 2;
+    }
+
+    private boolean isRevisionPage(String text, int page) {
+        if (page > 6) {
+            return false;
+        }
+        return containsAny(text, List.of("修订记录", "版本记录", "修订历史", "变更记录", "文档修订"))
+                && containsAny(text, List.of("版本", "日期", "修订人", "修订说明"));
+    }
+
+    private boolean isTocPage(String text) {
+        int nonBlank = 0;
+        int tocLines = 0;
+        for (String raw : text.split("\\n")) {
+            String line = raw.strip();
+            if (line.isEmpty()) {
+                continue;
+            }
+            nonBlank++;
+            if (TOC_TITLE.matcher(line).matches() || TOC_LINE.matcher(line).matches()) {
+                tocLines++;
+            }
+        }
+        if (tocLines == 0) {
+            return false;
+        }
+        return tocLines >= 2 || tocLines * 2 >= nonBlank;
+    }
+
+    private int countSentenceEnds(String text) {
+        int count = 0;
+        for (int i = 0; i < text.length(); i++) {
+            if (TERMINATORS.indexOf(text.charAt(i)) >= 0) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private boolean hasUnskippedContent(List<ParsedSegment> segments, Set<Integer> skippedPages) {
+        for (ParsedSegment segment : segments) {
+            if (segment.getPageNumber() != null && skippedPages.contains(segment.getPageNumber())) {
+                continue;
+            }
+            if (segment.getText() != null && !segment.getText().isBlank()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------ 章节聚合
+
+    private List<Section> buildSections(List<ParsedSegment> segments, Set<Integer> skippedPages) {
+        List<Section> sections = new ArrayList<>();
+        List<HeadingEntry> stack = new ArrayList<>();
+        Section current = new Section(null);
+        List<String> paragraph = new ArrayList<>();
+        List<String> tableRows = new ArrayList<>();
+        Integer paragraphPage = null;
+        Integer tablePage = null;
+        boolean tableMode = false;
+        Integer lastPage = null;
+
+        for (ParsedSegment segment : segments) {
+            Integer page = segment.getPageNumber();
+            if (page != null && skippedPages.contains(page)) {
+                continue;
+            }
+            String blockType = segment.getBlockType();
+            if (isStructuredBlockType(blockType)) {
+                // DOCX 解析器已给出内容类型与完整章节路径：直接按块聚合，不再按行猜测标题或表格。
+                if (!paragraph.isEmpty()) {
+                    current.add(new Block(joinParagraph(paragraph), ParsedSegment.BLOCK_TYPE_TEXT, paragraphPage));
+                    paragraph.clear();
+                    paragraphPage = null;
+                }
+                if (!tableRows.isEmpty()) {
+                    current.add(new Block(String.join("\n", tableRows), ParsedSegment.BLOCK_TYPE_TABLE, tablePage));
+                    tableRows.clear();
+                    tablePage = null;
+                }
+                tableMode = false;
+
+                String structuredText = cleanStructuredText(segment.getText(), blockType);
+                if (structuredText.isBlank()) {
+                    continue;
+                }
+                String path = segment.getSectionTitle();
+                if (path != null && path.isBlank()) {
+                    path = null;
+                }
+                if (!java.util.Objects.equals(current.title, path)) {
+                    if (current.hasBlocks()) {
+                        sections.add(current);
+                    }
+                    current = new Section(path);
+                }
+                current.add(new Block(structuredText, blockType, page));
+                if (page != null) {
+                    lastPage = page;
+                }
+                continue;
+            }
+
             String text = cleanSegmentText(segment.getText());
             if (text.isBlank()) {
                 continue;
             }
-            for (String content : aggregate(splitIntoSentences(text))) {
-                for (String piece : hardSplit(content)) {
-                    emit(drafts, seenHashes, piece, segment.getPageNumber(), segment.getSectionTitle());
+
+            // 没有章节标题时无法判断跨页内容是否同一主题，按页断开，避免把不同页的无关内容拼在一起。
+            if (page != null && lastPage != null && !page.equals(lastPage)
+                    && current.title == null
+                    && (current.hasBlocks() || !paragraph.isEmpty() || !tableRows.isEmpty())) {
+                if (!paragraph.isEmpty()) {
+                    current.add(new Block(joinParagraph(paragraph), ParsedSegment.BLOCK_TYPE_TEXT, paragraphPage));
+                    paragraph.clear();
+                    paragraphPage = null;
                 }
+                if (!tableRows.isEmpty()) {
+                    current.add(new Block(String.join("\n", tableRows), ParsedSegment.BLOCK_TYPE_TABLE, tablePage));
+                    tableRows.clear();
+                    tablePage = null;
+                }
+                tableMode = false;
+                sections.add(current);
+                current = new Section(null);
+            }
+            if (page != null) {
+                lastPage = page;
+            }
+
+            // DOCX 解析器已按标题样式/手动标题拆分片段，这里直接使用其章节标题与层级。
+            if (segment.getSectionTitle() != null && !segment.getSectionTitle().isBlank()) {
+                if (!paragraph.isEmpty()) {
+                    current.add(new Block(joinParagraph(paragraph), ParsedSegment.BLOCK_TYPE_TEXT, paragraphPage));
+                    paragraph.clear();
+                    paragraphPage = null;
+                }
+                if (!tableRows.isEmpty()) {
+                    current.add(new Block(String.join("\n", tableRows), ParsedSegment.BLOCK_TYPE_TABLE, tablePage));
+                    tableRows.clear();
+                    tablePage = null;
+                }
+                tableMode = false;
+                if (current.hasBlocks()) {
+                    sections.add(current);
+                }
+                int level = segment.getSectionLevel() == null
+                        ? inferHeadingLevel(segment.getSectionTitle())
+                        : Math.max(1, segment.getSectionLevel());
+                updateStack(stack, segment.getSectionTitle(), level);
+                current = new Section(pathOf(stack));
+            }
+
+            for (String raw : text.split("\\n", -1)) {
+                if (raw.isBlank()) {
+                    if (!paragraph.isEmpty()) {
+                        current.add(new Block(joinParagraph(paragraph), ParsedSegment.BLOCK_TYPE_TEXT, paragraphPage));
+                        paragraph.clear();
+                        paragraphPage = null;
+                    }
+                    if (!tableRows.isEmpty()) {
+                        current.add(new Block(String.join("\n", tableRows), ParsedSegment.BLOCK_TYPE_TABLE, tablePage));
+                        tableRows.clear();
+                        tablePage = null;
+                    }
+                    tableMode = false;
+                    continue;
+                }
+                String line = raw.strip();
+                Heading heading = detectHeading(line);
+                if (heading != null) {
+                    if (!paragraph.isEmpty()) {
+                        current.add(new Block(joinParagraph(paragraph), ParsedSegment.BLOCK_TYPE_TEXT, paragraphPage));
+                        paragraph.clear();
+                        paragraphPage = null;
+                    }
+                    if (!tableRows.isEmpty()) {
+                        current.add(new Block(String.join("\n", tableRows), ParsedSegment.BLOCK_TYPE_TABLE, tablePage));
+                        tableRows.clear();
+                        tablePage = null;
+                    }
+                    tableMode = false;
+                    if (current.hasBlocks()) {
+                        sections.add(current);
+                    }
+                    updateStack(stack, heading.title, heading.level);
+                    current = new Section(pathOf(stack));
+                    if (heading.remainder != null && !heading.remainder.isBlank()) {
+                        paragraph.add(heading.remainder);
+                        paragraphPage = page;
+                    }
+                    continue;
+                }
+
+                boolean tableLine = TABLE_ROW.matcher(line).matches();
+                if (TABLE_CAPTION.matcher(line).matches()) {
+                    // 表题后通常是表格行；把表题和后续行放在同一个表格块里，避免表题与表体分离。
+                    if (!paragraph.isEmpty()) {
+                        current.add(new Block(joinParagraph(paragraph), ParsedSegment.BLOCK_TYPE_TEXT, paragraphPage));
+                        paragraph.clear();
+                        paragraphPage = null;
+                    }
+                    if (tableRows.isEmpty()) {
+                        tablePage = page;
+                    }
+                    tableRows.add(line);
+                    tableMode = true;
+                    continue;
+                }
+                if (tableLine || tableMode) {
+                    if (!paragraph.isEmpty()) {
+                        current.add(new Block(joinParagraph(paragraph), ParsedSegment.BLOCK_TYPE_TEXT, paragraphPage));
+                        paragraph.clear();
+                        paragraphPage = null;
+                    }
+                    if (tableRows.isEmpty()) {
+                        tablePage = page;
+                    }
+                    tableRows.add(line);
+                    continue;
+                }
+
+                if (!tableRows.isEmpty()) {
+                    current.add(new Block(String.join("\n", tableRows), ParsedSegment.BLOCK_TYPE_TABLE, tablePage));
+                    tableRows.clear();
+                    tablePage = null;
+                    tableMode = false;
+                }
+                if (paragraph.isEmpty()) {
+                    paragraphPage = page;
+                }
+                paragraph.add(line);
             }
         }
-        log.debug("分块完成 segments={} chunks={}", segments.size(), drafts.size());
-        return drafts;
+
+        if (!paragraph.isEmpty()) {
+            current.add(new Block(joinParagraph(paragraph), ParsedSegment.BLOCK_TYPE_TEXT, paragraphPage));
+        }
+        if (!tableRows.isEmpty()) {
+            current.add(new Block(String.join("\n", tableRows), ParsedSegment.BLOCK_TYPE_TABLE, tablePage));
+        }
+        if (current.hasBlocks()) {
+            sections.add(current);
+        }
+        return sections;
     }
 
-    // ------------------------------------------------------------ 分块核心
+    private boolean isStructuredBlockType(String blockType) {
+        return ParsedSegment.BLOCK_TYPE_TEXT.equals(blockType)
+                || ParsedSegment.BLOCK_TYPE_CODE.equals(blockType)
+                || ParsedSegment.BLOCK_TYPE_TABLE.equals(blockType);
+    }
 
-    /**
-     * 句子聚合：累计到目标长度即切块，下一块以句边界重叠开头；末尾过短的块合并回上一块。
-     */
-    private List<String> aggregate(List<String> sentences) {
-        List<String> chunks = new ArrayList<>();
-        StringBuilder buffer = new StringBuilder();
-        for (String sentence : sentences) {
-            String current = sentence.strip();
+    /** 结构化块的清洗：代码保留缩进与换行，文本/表格只去首尾空白与非法控制字符。 */
+    private String cleanStructuredText(String text, String blockType) {
+        if (text == null) {
+            return "";
+        }
+        String normalized = text.replace("\r\n", "\n").replace('\r', '\n')
+                .replace('\u00A0', ' ')
+                .replaceAll("[\\p{Cntrl}&&[^\\n\\t]]", "");
+        if (ParsedSegment.BLOCK_TYPE_CODE.equals(blockType)) {
+            String[] lines = normalized.split("\n", -1);
+            StringBuilder sb = new StringBuilder(normalized.length());
+            for (String line : lines) {
+                String trimmed = line.replaceAll("[\\t ]+$", "");
+                if (sb.length() > 0) {
+                    sb.append('\n');
+                }
+                sb.append(trimmed);
+            }
+            return trimBlankEdges(sb.toString());
+        }
+        return normalized.strip();
+    }
+
+    private Heading detectHeading(String line) {
+        String text = line.strip();
+        if (text.isEmpty() || text.length() > 90) {
+            return null;
+        }
+        if (FIGURE_CAPTION.matcher(text).matches() || TABLE_CAPTION.matcher(text).matches()) {
+            return null;
+        }
+        if (TABLE_ROW.matcher(text).matches()) {
+            return null;
+        }
+        if (endsWithSentencePunctuation(text)) {
+            return null;
+        }
+
+        Matcher matcher = CHAPTER_HEADING.matcher(text);
+        if (matcher.matches()) {
+            return new Heading(text, 1, null);
+        }
+        matcher = NUMBERED_HEADING.matcher(text);
+        if (matcher.matches()) {
+            String number = matcher.group(1);
+            String title = matcher.group(2).strip();
+            int level = 1 + countChar(number, '.');
+            if (title.length() <= 60) {
+                return new Heading(number + " " + title, level, null);
+            }
+            // 某些 PDF 会把标题和正文挤在同一行：取第一个句子边界前的短标题作为章节名。
+            int boundary = firstSentenceBoundary(title);
+            if (boundary > 0 && boundary <= 60) {
+                String heading = title.substring(0, boundary).strip();
+                String remainder = title.substring(boundary).strip();
+                return new Heading(number + " " + heading, level, remainder);
+            }
+            return null;
+        }
+        matcher = APPENDIX_HEADING.matcher(text);
+        if (matcher.matches()) {
+            return new Heading(text, 1, null);
+        }
+        matcher = CN_NUMBERED_HEADING.matcher(text);
+        if (matcher.matches()) {
+            return new Heading(text, 1, null);
+        }
+        return null;
+    }
+
+    private int inferHeadingLevel(String title) {
+        if (title == null || title.isBlank()) {
+            return 1;
+        }
+        String text = title.strip();
+        if (CHAPTER_HEADING.matcher(text).matches() || APPENDIX_HEADING.matcher(text).matches()) {
+            return 1;
+        }
+        Matcher matcher = NUMBERED_HEADING.matcher(text);
+        if (matcher.matches()) {
+            return 1 + countChar(matcher.group(1), '.');
+        }
+        if (CN_NUMBERED_HEADING.matcher(text).matches()) {
+            return 1;
+        }
+        return 1;
+    }
+
+    private void updateStack(List<HeadingEntry> stack, String title, int level) {
+        int safeLevel = Math.max(1, level);
+        while (stack.size() >= safeLevel) {
+            stack.remove(stack.size() - 1);
+        }
+        stack.add(new HeadingEntry(title.strip(), safeLevel));
+    }
+
+    private String pathOf(List<HeadingEntry> stack) {
+        if (stack.isEmpty()) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (HeadingEntry entry : stack) {
+            if (sb.length() > 0) {
+                sb.append(" > ");
+            }
+            sb.append(entry.title);
+        }
+        return truncate(sb.toString());
+    }
+
+    private String joinParagraph(List<String> lines) {
+        StringBuilder sb = new StringBuilder();
+        for (String line : lines) {
+            String current = line.strip();
             if (current.isEmpty()) {
                 continue;
             }
-            if (buffer.length() > 0
-                    && buffer.length() + separatorLength(buffer, current) + current.length() > targetChars) {
-                String finished = buffer.toString();
-                chunks.add(finished);
-                String tail = overlapTail(finished);
-                buffer.setLength(0);
-                if (!tail.isEmpty() && tail.length() + current.length() + 1 <= maxChars) {
-                    buffer.append(tail);
+            if (sb.length() > 0) {
+                char prev = sb.charAt(sb.length() - 1);
+                char first = current.charAt(0);
+                if (isAsciiAlnum(prev) && isAsciiAlnum(first)) {
+                    sb.append(' ');
+                } else if (prev == '。' || prev == '！' || prev == '？' || prev == '；') {
+                    sb.append('\n');
                 }
             }
-            if (buffer.length() > 0 && separatorLength(buffer, current) > 0) {
-                buffer.append(' ');
-            }
-            buffer.append(current);
+            sb.append(current);
         }
-        if (buffer.length() > 0) {
-            chunks.add(buffer.toString());
-        }
-
-        // 尾块过短时合并回上一块，避免产生无检索价值的碎片
-        if (chunks.size() >= 2) {
-            int lastIndex = chunks.size() - 1;
-            String last = chunks.get(lastIndex);
-            String previous = chunks.get(lastIndex - 1);
-            if (last.length() < minChars && previous.length() + 1 + last.length() <= maxChars) {
-                chunks.set(lastIndex - 1, previous + "\n" + last);
-                chunks.remove(lastIndex);
-            }
-        }
-        return chunks;
+        return sb.toString().strip();
     }
 
-    private int separatorLength(StringBuilder buffer, String next) {
-        if (buffer.length() == 0 || next.isEmpty()) {
+    private int firstSentenceBoundary(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            if (TERMINATORS.indexOf(text.charAt(i)) >= 0) {
+                return i + 1;
+            }
+        }
+        return -1;
+    }
+
+    private boolean endsWithSentencePunctuation(String text) {
+        if (text.isEmpty()) {
+            return false;
+        }
+        char last = text.charAt(text.length() - 1);
+        return TERMINATORS.indexOf(last) >= 0 || last == '：' || last == ':';
+    }
+
+    // ------------------------------------------------------------ 分块输出
+
+    private List<ChunkDraft> emitSections(List<Section> sections) {
+        List<ChunkDraft> drafts = new ArrayList<>();
+        Set<String> seenHashes = new HashSet<>();
+        for (Section section : sections) {
+            if (section.blocks.isEmpty()) {
+                continue;
+            }
+            for (PendingChunk pending : buildPendingChunks(section)) {
+                emit(drafts, seenHashes, pending.content, pending.page, section.title);
+            }
+        }
+        return drafts;
+    }
+
+    private List<PendingChunk> buildPendingChunks(Section section) {
+        List<PendingChunk> pending = new ArrayList<>();
+        ChunkBuffer buffer = new ChunkBuffer();
+        for (Block block : section.blocks) {
+            if (ParsedSegment.BLOCK_TYPE_TABLE.equals(block.type)) {
+                appendTableBlock(pending, buffer, block);
+            } else if (ParsedSegment.BLOCK_TYPE_CODE.equals(block.type)) {
+                appendCodeBlock(pending, buffer, block);
+            } else {
+                appendTextBlock(pending, buffer, block);
+            }
+        }
+        flushBuffer(pending, buffer);
+        mergeShortTail(pending);
+        return pending;
+    }
+
+    private void appendTableBlock(List<PendingChunk> pending, ChunkBuffer buffer, Block block) {
+        String tableText = trimBlankEdges(block.text);
+        if (tableText.isEmpty()) {
+            return;
+        }
+        ensureTopicCompatible(pending, buffer, tableText);
+        List<String> pieces = splitTable(tableText);
+        if (pieces.size() == 1 && !buffer.isEmpty()
+                && buffer.length() < targetChars
+                && buffer.length() + 1 + tableText.length() <= maxChars) {
+            appendToBuffer(buffer, tableText, block.page, ParsedSegment.BLOCK_TYPE_TABLE, true);
+            return;
+        }
+        flushBuffer(pending, buffer);
+        for (String piece : pieces) {
+            String trimmed = trimBlankEdges(piece);
+            if (!trimmed.isEmpty()) {
+                pending.add(new PendingChunk(trimmed, block.page,
+                        ParsedSegment.BLOCK_TYPE_TABLE, topicMask(trimmed)));
+            }
+        }
+    }
+
+    private void appendCodeBlock(List<PendingChunk> pending, ChunkBuffer buffer, Block block) {
+        String code = trimBlankEdges(block.text);
+        if (code.isEmpty()) {
+            return;
+        }
+        List<String> pieces = new ArrayList<>();
+        for (String unit : splitCodeUnits(code)) {
+            String cleaned = trimBlankEdges(unit);
+            if (cleaned.isEmpty()) {
+                continue;
+            }
+            if (cleaned.length() <= maxChars) {
+                pieces.add(cleaned);
+            } else {
+                pieces.addAll(splitCodeByLines(cleaned));
+            }
+        }
+        for (String piece : pieces) {
+            ensureTopicCompatible(pending, buffer, piece);
+            if (!buffer.isEmpty() && (buffer.length() >= targetChars
+                    || buffer.length() + 1 + piece.length() > maxChars)) {
+                flushBuffer(pending, buffer);
+            }
+            appendToBuffer(buffer, piece, block.page, ParsedSegment.BLOCK_TYPE_CODE, true);
+        }
+    }
+
+    private void appendTextBlock(List<PendingChunk> pending, ChunkBuffer buffer, Block block) {
+        String text = trimBlankEdges(block.text);
+        if (text.isEmpty()) {
+            return;
+        }
+        ensureTopicCompatible(pending, buffer, text);
+        if (text.length() <= targetChars) {
+            if (!buffer.isEmpty() && buffer.length() + 1 + text.length() > maxChars) {
+                flushBuffer(pending, buffer);
+            }
+            appendToBuffer(buffer, text, block.page, ParsedSegment.BLOCK_TYPE_TEXT, true);
+            return;
+        }
+        if (!buffer.isEmpty()) {
+            flushBuffer(pending, buffer);
+        }
+        for (String sentence : splitIntoSentences(text)) {
+            if (sentence == null || sentence.isBlank()) {
+                continue;
+            }
+            for (String piece : hardSplitText(sentence)) {
+                if (piece.isEmpty()) {
+                    continue;
+                }
+                int pieceTopic = topicMask(piece);
+                if (!buffer.isEmpty() && topicsConflict(buffer.topic, pieceTopic)) {
+                    flushBuffer(pending, buffer);
+                } else if (!buffer.isEmpty() && (buffer.length() >= targetChars
+                        || buffer.length() + piece.length() > maxChars)) {
+                    String finished = buffer.content.toString();
+                    flushBuffer(pending, buffer);
+                    String tail = overlapTail(finished);
+                    if (!tail.isEmpty()
+                            && tail.length() + piece.length() <= targetChars
+                            && tail.length() + piece.length() <= maxChars
+                            && !topicsConflict(topicMask(tail), pieceTopic)) {
+                        appendToBuffer(buffer, tail, block.page, ParsedSegment.BLOCK_TYPE_TEXT, false);
+                    }
+                }
+                appendToBuffer(buffer, piece, block.page, ParsedSegment.BLOCK_TYPE_TEXT, false);
+            }
+        }
+    }
+
+    private void appendToBuffer(ChunkBuffer buffer, String piece, Integer page, String type,
+                                boolean newlineSeparator) {
+        if (piece == null || piece.isEmpty()) {
+            return;
+        }
+        String value = piece;
+        if (buffer.isEmpty()) {
+            if (ParsedSegment.BLOCK_TYPE_TEXT.equals(type)) {
+                value = value.stripLeading();
+            }
+            if (value.isEmpty()) {
+                return;
+            }
+            buffer.page = page;
+        } else if (newlineSeparator) {
+            buffer.content.append('\n');
+        }
+        buffer.content.append(value);
+        buffer.type = type;
+        buffer.topic |= topicMask(value);
+    }
+
+    private void flushBuffer(List<PendingChunk> pending, ChunkBuffer buffer) {
+        if (buffer.isEmpty()) {
+            buffer.reset();
+            return;
+        }
+        String content = trimBlankEdges(buffer.content.toString());
+        if (!content.isEmpty()) {
+            pending.add(new PendingChunk(content, buffer.page, buffer.type, buffer.topic));
+        }
+        buffer.reset();
+    }
+
+    private void mergeShortTail(List<PendingChunk> pending) {
+        if (pending.size() < 2) {
+            return;
+        }
+        int lastIndex = pending.size() - 1;
+        PendingChunk last = pending.get(lastIndex);
+        PendingChunk previous = pending.get(lastIndex - 1);
+        if (ParsedSegment.BLOCK_TYPE_TABLE.equals(last.type)
+                || ParsedSegment.BLOCK_TYPE_TABLE.equals(previous.type)) {
+            return;
+        }
+        if (last.content.length() >= minChars) {
+            return;
+        }
+        if (previous.content.length() + 1 + last.content.length() > maxChars) {
+            return;
+        }
+        if (!topicsMergeable(previous.topic, last.topic)) {
+            return;
+        }
+        String merged = previous.content + "\n" + last.content;
+        pending.set(lastIndex - 1, new PendingChunk(merged, previous.page, previous.type,
+                previous.topic | last.topic));
+        pending.remove(lastIndex);
+    }
+
+    private void ensureTopicCompatible(List<PendingChunk> pending, ChunkBuffer buffer, String next) {
+        if (buffer.isEmpty()) {
+            return;
+        }
+        if (topicsConflict(buffer.topic, topicMask(next))) {
+            flushBuffer(pending, buffer);
+        }
+    }
+
+    /** JDK 动态代理与 CGLIB 动态代理属于不同主题，不得落入同一个 Chunk。 */
+    private boolean topicsConflict(int bufferMask, int pieceMask) {
+        if (bufferMask == 0 || pieceMask == 0) {
+            return false;
+        }
+        if (pieceMask == (TOPIC_JDK | TOPIC_CGLIB)) {
+            return true;
+        }
+        if ((pieceMask & TOPIC_JDK) != 0 && (bufferMask & TOPIC_CGLIB) != 0) {
+            return true;
+        }
+        return (pieceMask & TOPIC_CGLIB) != 0 && (bufferMask & TOPIC_JDK) != 0;
+    }
+
+    private boolean topicsMergeable(int firstMask, int secondMask) {
+        if (firstMask == 0 || secondMask == 0) {
+            return true;
+        }
+        return (firstMask & secondMask) != 0;
+    }
+
+    private int topicMask(String text) {
+        if (text == null || text.isEmpty()) {
             return 0;
         }
-        char prev = buffer.charAt(buffer.length() - 1);
-        char first = next.charAt(0);
-        return isAsciiAlnum(prev) && isAsciiAlnum(first) ? 1 : 0;
-    }
-
-    private boolean isAsciiAlnum(char c) {
-        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-    }
-
-    /** 取块尾一段作为下一块的重叠前缀，尽量从完整句子开始 */
-    private String overlapTail(String chunk) {
-        if (overlapChars <= 0 || chunk.length() <= overlapChars + MIN_OVERLAP) {
-            return "";
+        String lower = text.toLowerCase(Locale.ROOT);
+        int mask = 0;
+        if (lower.contains("jdk") || lower.contains("invocationhandler")
+                || lower.contains("jdkproxy") || lower.contains("newproxyinstance")) {
+            mask |= TOPIC_JDK;
         }
-        int start = chunk.length() - overlapChars;
-        for (int i = Math.max(0, start - 1); i < chunk.length() - MIN_OVERLAP; i++) {
-            if (TERMINATORS.indexOf(chunk.charAt(i)) >= 0) {
-                start = i + 1;
-                break;
+        if (lower.contains("cglib") || lower.contains("enhancer")
+                || lower.contains("methodinterceptor")) {
+            mask |= TOPIC_CGLIB;
+        }
+        return mask;
+    }
+
+    private List<String> splitCodeUnits(String code) {
+        String normalized = code.replace("\r\n", "\n").replace('\r', '\n');
+        String[] lines = normalized.split("\n", -1);
+        boolean hasBrace = false;
+        boolean hasTypeDeclaration = false;
+        boolean inBlockComment = false;
+        for (String line : lines) {
+            CodeLineScan scan = scanCodeLine(line, 0, inBlockComment);
+            inBlockComment = scan.inBlockComment;
+            if (scan.opened || scan.closed || scan.unmatchedClose) {
+                hasBrace = true;
+            }
+            if (TYPE_DECLARATION.matcher(scan.code).find()) {
+                hasTypeDeclaration = true;
             }
         }
-        String tail = chunk.substring(start).strip();
-        return tail.length() >= MIN_OVERLAP ? tail : "";
+        if (!hasBrace) {
+            List<String> lineUnits = new ArrayList<>();
+            for (String line : lines) {
+                String cleaned = line.replaceAll("[\\t ]+$", "");
+                if (!cleaned.isBlank()) {
+                    lineUnits.add(cleaned);
+                }
+            }
+            return lineUnits;
+        }
+        int splitDepth = hasTypeDeclaration ? 1 : 0;
+        List<String> units = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        int depth = 0;
+        inBlockComment = false;
+        for (String raw : lines) {
+            String line = raw.replaceAll("[\\t ]+$", "");
+            int depthBefore = depth;
+            CodeLineScan scan = scanCodeLine(line, depth, inBlockComment);
+            inBlockComment = scan.inBlockComment;
+            depth = scan.depth;
+            boolean strayClassClose = splitDepth == 1 && line.strip().equals("}")
+                    && current.length() == 0 && scan.closed && depth == 0;
+            if ((scan.unmatchedClose || strayClassClose) && current.length() == 0 && !units.isEmpty()) {
+                int lastIndex = units.size() - 1;
+                units.set(lastIndex, units.get(lastIndex) + "\n" + line);
+                continue;
+            }
+            if (current.length() > 0) {
+                current.append('\n');
+            }
+            current.append(line);
+            boolean closedUnit = false;
+            if (splitDepth == 1) {
+                if (depthBefore > 1 && depth == 1 && scan.closed) {
+                    closedUnit = true;
+                } else if (depthBefore == 1 && depth == 0 && scan.closed) {
+                    closedUnit = true;
+                } else if (depthBefore == 1 && depth == 1 && scan.opened && scan.closed) {
+                    closedUnit = true;
+                }
+            } else if (depthBefore > 0 && depth == 0 && scan.closed) {
+                closedUnit = true;
+            } else if (depthBefore == 0 && depth == 0 && scan.opened && scan.closed) {
+                closedUnit = true;
+            }
+            if (closedUnit) {
+                String unit = trimBlankEdges(current.toString());
+                if (!unit.isEmpty()) {
+                    units.add(unit);
+                }
+                current.setLength(0);
+            }
+        }
+        String remaining = trimBlankEdges(current.toString());
+        if (!remaining.isEmpty()) {
+            units.add(remaining);
+        }
+        return units;
     }
 
-    /** 超长且无标点的块硬切，保证单块不超过上限 */
-    private List<String> hardSplit(String content) {
-        String cleaned = content.strip();
+    private CodeLineScan scanCodeLine(String line, int startDepth, boolean inBlockComment) {
+        CodeLineScan result = new CodeLineScan();
+        int depth = startDepth;
+        boolean inBlock = inBlockComment;
+        char quote = 0;
+        boolean escaped = false;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (inBlock) {
+                if (c == '*' && i + 1 < line.length() && line.charAt(i + 1) == '/') {
+                    inBlock = false;
+                    i++;
+                }
+                continue;
+            }
+            if (quote != 0) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (c == '/' && i + 1 < line.length()) {
+                char next = line.charAt(i + 1);
+                if (next == '/') {
+                    break;
+                }
+                if (next == '*') {
+                    inBlock = true;
+                    i++;
+                    continue;
+                }
+            }
+            if (c == '"' || c == '\'') {
+                quote = c;
+                continue;
+            }
+            result.code.append(c);
+            if (c == '{') {
+                depth++;
+                result.opened = true;
+            } else if (c == '}') {
+                if (depth > 0) {
+                    depth--;
+                    result.closed = true;
+                } else {
+                    result.unmatchedClose = true;
+                }
+            }
+        }
+        result.depth = depth;
+        result.inBlockComment = inBlock;
+        return result;
+    }
+
+    /**
+     * 超长代码单元只按行边界拆分。优先在类体/顶层成员边界处断开，尽量不把方法体拆开；
+     * 若单个超长方法内部没有可用边界，则退化为按行边界切分，仍不切开标识符或单行内容。
+     */
+    private List<String> splitCodeByLines(String unit) {
+        String[] rawLines = unit.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
+        int first = 0;
+        int last = rawLines.length;
+        while (first < last && rawLines[first].isBlank()) {
+            first++;
+        }
+        while (last > first && rawLines[last - 1].isBlank()) {
+            last--;
+        }
+        if (first >= last) {
+            return List.of();
+        }
+        String[] lines = new String[last - first];
+        for (int i = first; i < last; i++) {
+            lines[i - first] = rawLines[i].replaceAll("[\\t ]+$", "");
+        }
+        int[] depthAfter = new int[lines.length];
+        int depth = 0;
+        boolean inBlock = false;
+        boolean hasType = false;
+        for (int i = 0; i < lines.length; i++) {
+            CodeLineScan scan = scanCodeLine(lines[i], depth, inBlock);
+            depth = scan.depth;
+            inBlock = scan.inBlockComment;
+            depthAfter[i] = depth;
+            if (TYPE_DECLARATION.matcher(scan.code).find()) {
+                hasType = true;
+            }
+        }
+        int safeDepth = hasType ? 1 : 0;
+        List<String> pieces = new ArrayList<>();
+        int start = 0;
+        while (start < lines.length) {
+            int maxFit = start;
+            int length = 0;
+            for (int i = start; i < lines.length; i++) {
+                int add = i == start ? lines[i].length() : 1 + lines[i].length();
+                if (length + add > maxChars && i > start) {
+                    break;
+                }
+                if (length + add > maxChars && i == start && lines[i].length() > maxChars) {
+                    break;
+                }
+                length += add;
+                maxFit = i;
+            }
+            if (maxFit == start && lines[start].length() > maxChars) {
+                // 单行超长：保持整行，不截断标识符/表达式。
+                pieces.add(lines[start]);
+                start++;
+                continue;
+            }
+            int split = -1;
+            for (int i = maxFit; i >= start; i--) {
+                if (isSafeCodeBoundary(lines, depthAfter, i, safeDepth)) {
+                    split = i;
+                    break;
+                }
+            }
+            if (split < 0) {
+                split = maxFit;
+            }
+            String piece = trimBlankEdges(String.join("\n",
+                    java.util.Arrays.copyOfRange(lines, start, split + 1)));
+            if (!piece.isEmpty()) {
+                pieces.add(piece);
+            }
+            start = split + 1;
+        }
+        return pieces;
+    }
+
+    private boolean isSafeCodeBoundary(String[] lines, int[] depthAfter, int index, int safeDepth) {
+        if (depthAfter[index] > safeDepth) {
+            return false;
+        }
+        String current = lines[index].strip();
+        if (current.startsWith("@") || current.startsWith("//")
+                || current.startsWith("*") || current.endsWith("*/")) {
+            // 注解/注释应跟随下一个声明，不能作为分块末尾；除非已是最后一行。
+            for (int next = index + 1; next < lines.length; next++) {
+                if (lines[next].isBlank()) {
+                    continue;
+                }
+                String nextLine = lines[next].strip();
+                return nextLine.startsWith("@") || nextLine.startsWith("//")
+                        || nextLine.startsWith("*");
+            }
+        }
+        return true;
+    }
+
+    private String trimBlankEdges(String text) {
+        if (text == null) {
+            return "";
+        }
+        String[] lines = text.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
+        int start = 0;
+        int end = lines.length;
+        while (start < end && lines[start].isBlank()) {
+            start++;
+        }
+        while (end > start && lines[end - 1].isBlank()) {
+            end--;
+        }
+        if (start >= end) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = start; i < end; i++) {
+            if (sb.length() > 0) {
+                sb.append('\n');
+            }
+            sb.append(lines[i].replaceAll("[\\t ]+$", ""));
+        }
+        return sb.toString();
+    }
+
+    private List<String> splitTable(String text) {
+        String cleaned = text.strip();
         if (cleaned.length() <= maxChars) {
             return List.of(cleaned);
         }
+        String[] rows = cleaned.split("\\n");
+        if (rows.length <= 1) {
+            return hardSplitText(cleaned);
+        }
+        List<String> pieces = new ArrayList<>();
+        String header = rows[0];
+        StringBuilder current = new StringBuilder();
+        for (String row : rows) {
+            String line = row.strip();
+            if (line.isEmpty()) {
+                continue;
+            }
+            if (current.length() > 0
+                    && current.length() + 1 + line.length() > maxChars) {
+                pieces.add(current.toString());
+                current.setLength(0);
+                if (!header.equals(line) && header.length() + 1 + line.length() <= maxChars) {
+                    current.append(header).append('\n');
+                }
+            }
+            if (current.length() > 0) {
+                current.append('\n');
+            }
+            current.append(line);
+        }
+        if (current.length() > 0) {
+            pieces.add(current.toString());
+        }
+        return pieces.isEmpty() ? hardSplitText(cleaned) : pieces;
+    }
+
+    private String overlapTail(String chunk) {
+        if (overlapChars < MIN_OVERLAP) {
+            return "";
+        }
+        String text = chunk.stripTrailing();
+        if (text.length() <= overlapChars) {
+            return "";
+        }
+        int end = text.length();
+        int start = -1;
+        for (int i = end - 1; i >= 0; i--) {
+            char c = text.charAt(i);
+            boolean boundary = TERMINATORS.indexOf(c) >= 0 || (c == '.' && isSentenceDot(text, i));
+            if (!boundary) {
+                continue;
+            }
+            int candidate = i + 1;
+            while (candidate < end && Character.isWhitespace(text.charAt(candidate))) {
+                candidate++;
+            }
+            int length = end - candidate;
+            if (length == 0) {
+                continue;
+            }
+            if (length <= overlapChars) {
+                start = candidate;
+            } else {
+                break;
+            }
+        }
+        if (start < 0) {
+            return "";
+        }
+        String tail = text.substring(start).strip();
+        return tail.length() >= MIN_OVERLAP ? tail : "";
+    }
+
+    /** 无标点超长文本按上限硬切；代码不走此方法，避免截断标识符。 */
+    private List<String> hardSplitText(String content) {
+        if (content == null || content.isEmpty()) {
+            return List.of();
+        }
+        if (content.length() <= maxChars) {
+            return List.of(content);
+        }
         List<String> pieces = new ArrayList<>();
         int offset = 0;
-        while (offset < cleaned.length()) {
-            int end = Math.min(offset + maxChars, cleaned.length());
-            pieces.add(cleaned.substring(offset, end));
+        while (offset < content.length()) {
+            int end = Math.min(offset + maxChars, content.length());
+            if (end < content.length() && end > offset + 1
+                    && Character.isLowSurrogate(content.charAt(end))) {
+                end--;
+            }
+            pieces.add(content.substring(offset, end));
             offset = end;
         }
         return pieces;
@@ -171,7 +1154,7 @@ public class ChunkingServiceImpl implements ChunkingService {
 
     private void emit(List<ChunkDraft> drafts, Set<String> seenHashes, String content,
                       Integer pageNumber, String sectionTitle) {
-        String cleaned = content.strip();
+        String cleaned = trimBlankEdges(content);
         if (cleaned.isEmpty()) {
             return;
         }
@@ -188,9 +1171,10 @@ public class ChunkingServiceImpl implements ChunkingService {
         drafts.add(draft);
     }
 
+    // ------------------------------------------------------------ 文本切分
+
     /**
      * 句级切分：先按换行拆行，再按中英文句末标点切成句子单元。
-     * 每个句子单元尽量不跨页/跨章节。
      */
     private List<String> splitIntoSentences(String text) {
         List<String> sentences = new ArrayList<>();
@@ -203,7 +1187,6 @@ public class ChunkingServiceImpl implements ChunkingService {
             for (int i = 0; i < trimmed.length(); i++) {
                 char c = trimmed.charAt(i);
                 if (TERMINATORS.indexOf(c) >= 0) {
-                    // 连续标点（如“？！”）并入同一句
                     int end = i + 1;
                     while (end < trimmed.length() && TERMINATORS.indexOf(trimmed.charAt(end)) >= 0) {
                         end++;
@@ -223,7 +1206,7 @@ public class ChunkingServiceImpl implements ChunkingService {
         return sentences;
     }
 
-    /** 英文句点：后面是空白或行尾，且不是小数点/缩写常见形式 */
+    /** 英文句点：后面是空白或行尾，且不是小数点/缩写常见形式。 */
     private boolean isSentenceDot(String text, int index) {
         boolean nextIsBoundary = index + 1 >= text.length() || Character.isWhitespace(text.charAt(index + 1));
         if (!nextIsBoundary) {
@@ -232,7 +1215,6 @@ public class ChunkingServiceImpl implements ChunkingService {
         if (index > 0 && Character.isDigit(text.charAt(index - 1)) && index + 1 < text.length()) {
             return false;
         }
-        // 单字母缩写（如 "e.g." / "Mr."）不切
         int letters = 0;
         for (int i = index - 1; i >= 0 && letters < 2; i--) {
             char c = text.charAt(i);
@@ -249,19 +1231,24 @@ public class ChunkingServiceImpl implements ChunkingService {
         if (text == null) {
             return "";
         }
-        StringBuilder sb = new StringBuilder();
-        for (String line : text.split("\\n")) {
+        List<String> cleaned = new ArrayList<>();
+        for (String line : text.split("\\n", -1)) {
             String trimmed = line.strip().replaceAll("[\\t ]{2,}", " ");
-            if (trimmed.isEmpty() || PAGE_NUMBER_LINE.matcher(trimmed).matches()) {
+            if (PAGE_NUMBER_LINE.matcher(trimmed).matches()) {
                 continue;
             }
-            if (sb.length() > 0) {
-                sb.append('\n');
+            if (trimmed.isEmpty()) {
+                if (!cleaned.isEmpty() && !cleaned.get(cleaned.size() - 1).isEmpty()) {
+                    cleaned.add("");
+                }
+                continue;
             }
-            sb.append(trimmed);
+            cleaned.add(trimmed);
         }
-        return sb.toString();
+        return String.join("\n", cleaned).strip();
     }
+
+    // ------------------------------------------------------------ 页眉页脚
 
     /**
      * 去页眉页脚：同一行出现在半数以上页面（且至少 3 页）的首行或尾行时，视为页眉/页脚删除。
@@ -337,7 +1324,42 @@ public class ChunkingServiceImpl implements ChunkingService {
         return line == null ? "" : line.strip().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
     }
 
-    // ---------------------------------------------------------------- 工具
+    // ------------------------------------------------------------ 工具
+
+    private int separatorLength(StringBuilder buffer, String next) {
+        if (buffer.length() == 0 || next.isEmpty()) {
+            return 0;
+        }
+        char prev = buffer.charAt(buffer.length() - 1);
+        char first = next.charAt(0);
+        return isAsciiAlnum(prev) && isAsciiAlnum(first) ? 1 : 0;
+    }
+
+    private boolean isAsciiAlnum(char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    }
+
+    private boolean containsAny(String text, List<String> needles) {
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        for (String needle : needles) {
+            if (text.contains(needle)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private int countChar(String text, char target) {
+        int count = 0;
+        for (int i = 0; i < text.length(); i++) {
+            if (text.charAt(i) == target) {
+                count++;
+            }
+        }
+        return count;
+    }
 
     private String truncate(String sectionTitle) {
         if (sectionTitle == null) {
@@ -390,5 +1412,103 @@ public class ChunkingServiceImpl implements ChunkingService {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 不可用", e);
         }
+    }
+
+    private static final class Heading {
+        private final String title;
+        private final int level;
+        private final String remainder;
+
+        private Heading(String title, int level, String remainder) {
+            this.title = title;
+            this.level = level;
+            this.remainder = remainder;
+        }
+    }
+
+    private static final class HeadingEntry {
+        private final String title;
+        private final int level;
+
+        private HeadingEntry(String title, int level) {
+            this.title = title;
+            this.level = level;
+        }
+    }
+
+    private static final class Section {
+        private final String title;
+        private final List<Block> blocks = new ArrayList<>();
+
+        private Section(String title) {
+            this.title = title;
+        }
+
+        private void add(Block block) {
+            if (block != null && block.text != null && !block.text.isBlank()) {
+                blocks.add(block);
+            }
+        }
+
+        private boolean hasBlocks() {
+            return !blocks.isEmpty();
+        }
+    }
+
+    private static final class Block {
+        private final String text;
+        private final String type;
+        private final Integer page;
+
+        private Block(String text, String type, Integer page) {
+            this.text = text;
+            this.type = type;
+            this.page = page;
+        }
+    }
+
+    private static final class PendingChunk {
+        private final String content;
+        private final Integer page;
+        private final String type;
+        private final int topic;
+
+        private PendingChunk(String content, Integer page, String type, int topic) {
+            this.content = content;
+            this.page = page;
+            this.type = type;
+            this.topic = topic;
+        }
+    }
+
+    private static final class ChunkBuffer {
+        private final StringBuilder content = new StringBuilder();
+        private Integer page;
+        private String type = ParsedSegment.BLOCK_TYPE_TEXT;
+        private int topic;
+
+        private boolean isEmpty() {
+            return content.length() == 0;
+        }
+
+        private int length() {
+            return content.length();
+        }
+
+        private void reset() {
+            content.setLength(0);
+            page = null;
+            type = ParsedSegment.BLOCK_TYPE_TEXT;
+            topic = 0;
+        }
+    }
+
+    private static final class CodeLineScan {
+        private final StringBuilder code = new StringBuilder();
+        private int depth;
+        private boolean inBlockComment;
+        private boolean opened;
+        private boolean closed;
+        private boolean unmatchedClose;
     }
 }
