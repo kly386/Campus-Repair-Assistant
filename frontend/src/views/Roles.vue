@@ -19,6 +19,7 @@
         <el-table-column prop="description" label="说明" min-width="240" show-overflow-tooltip />
         <el-table-column label="操作" width="250" align="center">
           <template #default="{ row }">
+            //配置权限（只起到控制界面 实际需要返回后端查询）
             <el-button v-permission="'system:role:permission'" type="primary" link @click="openPermissions(row)">
               配置权限
             </el-button>
@@ -244,14 +245,15 @@ const permissionForm = reactive({
   icon: '',
   sortNo: 0
 });
-
+//权限类型
 const menuPermissions = computed(() => permissions.value.filter((p) => p.type === 'MENU'));
 const apiPermissions = computed(() => permissions.value.filter((p) => p.type === 'API'));
 const buttonPermissions = computed(() => permissions.value.filter((p) => p.type === 'BUTTON'));
+//父菜单不能选择自己或子菜单
 const parentMenuOptions = computed(() => menuPermissions.value.filter(
   (p) => !permissionEditing.value || p.id !== editingPermissionId.value
 ));
-
+//权限类型文本
 const TYPE_TEXT = { MENU: '菜单', API: '接口', BUTTON: '按钮' };
 const TYPE_TAG = { MENU: 'success', API: 'warning', BUTTON: 'info' };
 const typeText = (type) => TYPE_TEXT[type] || type || '-';
@@ -291,14 +293,14 @@ async function loadPermissions() {
 async function reloadAll() {
   await Promise.all([loadPermissions(), loadRoles()]);
 }
-
+//1.打开创建/编辑角色/权限弹窗配置权限
 function openCreateRole() {
   roleEditing.value = false;
   editingRoleId.value = null;
   Object.assign(roleForm, { code: '', name: '', description: '' });
   roleDialogVisible.value = true;
 }
-
+///2.打开编辑角色弹窗配置权限
 function openEditRole(row) {
   roleEditing.value = true;
   editingRoleId.value = row.id;
@@ -309,7 +311,7 @@ function openEditRole(row) {
   });
   roleDialogVisible.value = true;
 }
-
+///3.保存角色/权限
 async function saveRole() {
   const code = roleForm.code.trim();
   const name = roleForm.name.trim();
@@ -335,9 +337,10 @@ async function saveRole() {
     saving.value = false;
   }
 }
-
+//4.删除角色/权限
 async function doDeleteRole(row) {
   try {
+    //确认删除角色弹窗
     await ElMessageBox.confirm(
       `确认删除角色「${row.name}（${row.code}）」吗？该角色下的用户关联与权限配置会一并移除，并需重新登录。`,
       '删除角色',
@@ -354,7 +357,7 @@ async function doDeleteRole(row) {
     ElMessage.error(formatApiError(e));
   }
 }
-
+//5.打开创建/编辑权限弹窗
 function openCreatePermission() {
   permissionEditing.value = false;
   editingPermissionId.value = null;
@@ -372,7 +375,7 @@ function openCreatePermission() {
   });
   permissionDialogVisible.value = true;
 }
-
+//6.打开编辑权限弹窗
 function openEditPermission(row) {
   permissionEditing.value = true;
   editingPermissionId.value = row.id;
@@ -390,7 +393,7 @@ function openEditPermission(row) {
   });
   permissionDialogVisible.value = true;
 }
-
+//7.保存权限
 async function savePermission() {
   const code = permissionForm.code.trim();
   const name = permissionForm.name.trim();
@@ -427,7 +430,7 @@ async function savePermission() {
     saving.value = false;
   }
 }
-
+//8.删除权限
 async function doDeletePermission(row) {
   try {
     await ElMessageBox.confirm(
@@ -446,7 +449,7 @@ async function doDeletePermission(row) {
     ElMessage.error(formatApiError(e));
   }
 }
-
+//9.打开配置权限弹窗
 async function openPermissions(role) {
   current.value = role;
   activeTab.value = 'MENU';
@@ -457,7 +460,7 @@ async function openPermissions(role) {
     ElMessage.error(formatApiError(e));
   }
 }
-
+//10.保存配置权限
 async function savePermissions() {
   saving.value = true;
   try {
@@ -470,7 +473,7 @@ async function savePermissions() {
     saving.value = false;
   }
 }
-
+//11.页面加载时初始化数据
 onMounted(reloadAll);
 </script>
 

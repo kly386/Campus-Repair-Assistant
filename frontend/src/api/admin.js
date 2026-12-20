@@ -1,11 +1,13 @@
 import http from './http';
 
-/** 用户 / 角色 / 权限管理 API（后端统一 ApiResponse 包裹） */
-
+/** 用户 / 角色 / 权限管理 API（后端统一 ApiResponse 包裹）
+ * 用于管理用户、角色、权限等系统资源。向哪个后端接口发什么请求
+*/
+//获取用户列表
 export function listUsers(params = {}) {
   return http.get('/admin/users', { params }).then((r) => r.data.data);
 }
-
+//更新用户信息
 export function updateUser(id, payload) {
   return http.put(`/admin/users/${id}`, payload).then((r) => r.data.data);
 }

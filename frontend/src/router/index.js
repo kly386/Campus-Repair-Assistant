@@ -1,3 +1,4 @@
+//整个前端的**路由保安 + 页面调度员**。
 import { createRouter, createWebHistory } from 'vue-router';
 import Layout from '../views/Layout.vue';
 import Forbidden from '../views/Forbidden.vue';
@@ -15,7 +16,7 @@ import {
   installDynamicRoutes,
   resetDynamicRoutes
 } from './dynamicRoutes';
-
+//基础路由
 const routes = [
   { path: '/login', name: 'Login', component: () => import('../views/Login.vue'), meta: { public: true } },
   { path: '/register', name: 'Register', component: () => import('../views/Register.vue'), meta: { public: true } },
@@ -35,7 +36,7 @@ const routes = [
       }
     ]
   },
-  { path: '/403', name: 'Forbidden', component: Forbidden, meta: { requiresAuth: true } },
+  { path: '/403', name: 'Forbidden', component: Forbidden, meta: { requiresAuth: true } },//403禁止访问页面
   { path: '/:pathMatch(.*)*', name: 'NotFound', component: Forbidden }
 ];
 
@@ -43,7 +44,7 @@ const router = createRouter({
   history: createWebHistory(),
   routes
 });
-
+//防止并发重复请求用户信息
 let profilePromise = null;
 let profileLoadedThisBoot = false;
 
@@ -71,6 +72,7 @@ export async function rebuildRoutes() {
 }
 
 router.beforeEach(async (to) => {
+  //访问公开页面时，检查是否有token
   const token = getAccessToken();
   if (to.meta.public) {
     if (!token) {return true;}
@@ -81,6 +83,7 @@ router.beforeEach(async (to) => {
       return true;
     }
   }
+  //访问受保护页面但是没登陆
   if (!token) {
     return { path: '/login', query: { redirect: to.fullPath } };
   }
@@ -92,7 +95,7 @@ router.beforeEach(async (to) => {
     resetDynamicRoutes(router);
     return { path: '/login', query: { redirect: to.fullPath } };
   }
-
+  //访问根路径
   if (to.path === '/') {return firstAccessiblePath() || '/403';}
   if (to.path === '/403') {return true;}
   if (to.name === 'NotFound' || to.matched.length === 0) {
@@ -104,6 +107,7 @@ router.beforeEach(async (to) => {
     }
     return firstAccessiblePath() || '/403';
   }
+  //访问受保护页面但是没有权限
   if (to.meta.permission && !hasPermission(to.meta.permission)) {return '/403';}
   return true;
 });

@@ -22,34 +22,38 @@ import java.util.Set;
 
 /**
  * 动态权限计算服务。
- *
- * <p>用户每次请求的权限都通过 user_role -> role_permission -> permission 实时计算，
+ *用户 → 角色 → 权限
+ * <p>用户每次请求的权限都通过 user_role ->role-> role_permission -> permission 实时计算，
+ * 根据用户 ID，实时算出他现在有哪些角色、能做什么、前端该显示哪些菜单。
  * 不依赖 JWT 中的旧权限快照。菜单树和安全码（API/BUTTON）来自同一权限表。</p>
  */
 @Service
 @RequiredArgsConstructor
 public class PermissionService {
-
-    private final UserRoleRepository userRoleRepository;
-    private final RoleRepository roleRepository;
-    private final PermissionRepository permissionRepository;
-
+    //3个数据库的窗口
+    private final UserRoleRepository userRoleRepository;//用户和角色
+    private final RoleRepository roleRepository;//角色
+    private final PermissionRepository permissionRepository;//权限信息
+    //表示这里是只读查询，不修改数据库。
     @Transactional(readOnly = true)
+    //1. 根据userId查user_role 取出每条 distinct去重
     public AccessProfile loadProfile(Long userId) {
         List<Long> roleIds = userRoleRepository.findByUserId(userId).stream()
                 .map(UserRole::getRoleId)
                 .distinct()
                 .toList();
+        //为空 直接返回：没有角色/权限/菜单
         if (roleIds.isEmpty()) {
             return new AccessProfile(Set.of(), Set.of(), List.of());
         }
-
+        //2.根据角色 ID 查角色
         Set<String> roleCodes = roleRepository.findAllById(roleIds).stream()
                 .filter(role -> Integer.valueOf(0).equals(role.getIsDeleted()))
                 .map(Role::getCode)
                 .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new));
-
+        //3.查询角色对应的权限
         List<Permission> permissions = permissionRepository.findEnabledByRoleIds(roleIds);
+        //4.处理超级权限
         if (permissions.stream().anyMatch(permission -> "*:*".equals(permission.getCode()))) {
             // *:* 超级权限：接口全通（补齐全部 API/BUTTON），菜单补齐除维修人员专属页外的全部导航，
             // 避免管理员缺失菜单或混入接单工作台（menu:workbench）。
@@ -64,6 +68,7 @@ public class PermissionService {
             permissions = new ArrayList<>(permissions);
             permissions.addAll(extras);
         }
+        //5.提取权限码
         Set<String> permissionCodes = permissions.stream()
                 .map(Permission::getCode)
                 .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new));

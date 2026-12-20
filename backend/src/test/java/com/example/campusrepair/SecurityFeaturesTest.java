@@ -131,4 +131,15 @@ class SecurityFeaturesTest {
         assertThrows(IllegalArgumentException.class, () -> SafeUrlValidator.validate("file:///etc/passwd"));
         assertEquals("https", SafeUrlValidator.validate("https://example.com/path").getScheme());
     }
+
+    @Test
+    void configuredEndpointValidatorAllowsLoopbackForLocalProxyButBlocksInternalTargets() {
+        assertEquals("http", SafeUrlValidator.validateConfiguredEndpoint("http://127.0.0.1:11434/v1").getScheme());
+        assertThrows(IllegalArgumentException.class,
+                () -> SafeUrlValidator.validateConfiguredEndpoint("http://169.254.169.254/latest/meta-data"));
+        assertThrows(IllegalArgumentException.class,
+                () -> SafeUrlValidator.validateConfiguredEndpoint("http://192.168.1.10/api"));
+        assertThrows(IllegalArgumentException.class,
+                () -> SafeUrlValidator.validateConfiguredEndpoint("http://10.0.0.8/api"));
+    }
 }

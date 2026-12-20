@@ -6,7 +6,8 @@ import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 /**
- * 鉴权与操作日志拦截配置。
+ * 拦截器注册配置
+ * 鉴权+操作日志拦截配置。
  *
  * <p>操作日志拦截器注册在鉴权拦截器之前（order 更小），因此被 401/403 提前拒绝的请求
  * 也能记录一条操作日志；排除埋点上报与验证码轮询，避免产生大量无意义日志。
@@ -14,14 +15,18 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
  * 但会在控制器内校验 refresh Token。</p>
  */
 @Configuration
+//Lombok 自动生成构造方法，把需要的拦截器注入进来：
 @RequiredArgsConstructor
+//`WebMvcConfigurer` 是 Spring MVC 提供的配置入口
 public class WebAuthConfig implements WebMvcConfigurer {
 
-    private final AuthInterceptor authInterceptor;
-    private final OperationLogInterceptor operationLogInterceptor;
+    private final AuthInterceptor authInterceptor;//鉴权
+    private final OperationLogInterceptor operationLogInterceptor;//操作日志
 
+    //重写方法
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
+        //操作日志拦截器
         registry.addInterceptor(operationLogInterceptor)
                 .addPathPatterns("/api/**")
                 .excludePathPatterns(
@@ -30,10 +35,10 @@ public class WebAuthConfig implements WebMvcConfigurer {
                         "/error"
                 )
                 .order(0);
-
+        //鉴权拦截器
         registry.addInterceptor(authInterceptor)
                 .addPathPatterns("/api/**")
-                .excludePathPatterns(
+                .excludePathPatterns(  //以下的不记录（排除）
                         "/api/auth/captcha",
                         "/api/auth/login",
                         "/api/auth/register",

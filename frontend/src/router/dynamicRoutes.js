@@ -1,7 +1,8 @@
 //动态路由挂载
 import { authState, firstAccessiblePath } from '../auth/session';
-
+//后端菜单树回来后，把菜单条目一条条注册成 Vue 路由，用户才看得见、进得去对应页面。
 const viewModules = {
+  //懒加载
   Dashboard: () => import('../views/Dashboard.vue'),
   StreamDashboard: () => import('../views/StreamDashboard.vue'),  //加载实时流计算大屏总览页面
   UserProfile: () => import('../views/Profile.vue'),
