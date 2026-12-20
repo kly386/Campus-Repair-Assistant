@@ -4,6 +4,7 @@ import com.example.campusrepair.config.AiCallerProperties;
 import com.example.campusrepair.config.AiProperties;
 import com.example.campusrepair.entity.AiUsageLog;
 import com.example.campusrepair.repository.AiUsageLogRepository;
+import com.example.campusrepair.security.SafeUrlValidator;
 import com.example.campusrepair.service.AiClient;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
