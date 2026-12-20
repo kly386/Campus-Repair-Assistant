@@ -291,8 +291,6 @@ public class DiagnosisEngine {
                     || (!activeHistory.isEmpty() && Boolean.FALSE.equals(latestTurn(activeHistory).getIsSolved())
                     && answeredPendingQuestion == null
                     && !questionPlanner.isNotTriedAnswer(q)));
-            boolean notTriedFollowUp = !closing && !triedBefore && hasHistory
-                    && questionPlanner.isNotTriedAnswer(q);
             boolean contextFollowUp = !closing && !triedBefore && hasHistory
                     && (followUpPhrase || answeredPendingQuestion != null);
             boolean needAnchor = !topicSwitched && !closing
@@ -479,7 +477,10 @@ public class DiagnosisEngine {
             ctx.setMode(mode);
 
             String pendingQuestion = null;
-            boolean fixedBranch = safety.blocked() || closing || triedBefore || notTriedFollowUp
+            // 「还没尝试 / 试过但没改善」都不再固定走模板分支：
+            // 已尝试状态已通过槽位收集，交给大模型结合知识与上下文生成回答，
+            // 避免在不知道学生具体试过什么时就武断劝退报修。
+            boolean fixedBranch = safety.blocked() || closing
                     || needsContext || offTopic || repairFollowUp || matches.isEmpty();
             if (!fixedBranch && mode != DiagnosisMode.REPAIR_REDIRECT) {
                 pendingQuestion = questionPlanner.planNextQuestion(ctx, matches);
@@ -522,8 +523,6 @@ public class DiagnosisEngine {
                 appendDelta(sink, fullAnswer, EMERGENCY_TIP);
             } else if (closing) {
                 appendDelta(sink, fullAnswer, CLOSING_TIP);
-            } else if (triedBefore) {
-                appendDelta(sink, fullAnswer, triedBeforeTip(ctx, matches, topKnowledge, activeHistory));
             } else if (needsContext) {
                 appendDelta(sink, fullAnswer, NEEDS_CONTEXT_TIP);
             } else if (offTopic) {
@@ -534,10 +533,6 @@ public class DiagnosisEngine {
                 appendDelta(sink, fullAnswer, fallback.isBlank()
                         ? "我这边暂时没找到特别匹配的情况。你方便的话再说具体点（哪个设备、什么现象、从什么时候开始），我再帮你看；要是已经影响正常用了，也可以直接报修。"
                         : fallback);
-            } else if (notTriedFollowUp) {
-                appendDelta(sink, fullAnswer, studentSteps.isEmpty()
-                        ? noApprovedStepsReply(ctx, matches, topKnowledge)
-                        : notTriedStepsReply(ctx, matches, topKnowledge, studentSteps));
             } else if (mode == DiagnosisMode.REPAIR_REDIRECT) {
                 String redirectTip = studentSteps.isEmpty()
                         ? noApprovedStepsReply(ctx, matches, topKnowledge)
@@ -928,15 +923,8 @@ public class DiagnosisEngine {
                     .append(nullToEmpty(kb.getQuestion())).append(' ')
                     .append(nullToEmpty(kb.getFaultType())).append(' ');
         }
-        if (matches != null) {
-            for (DiagnosisResult.Match match : matches) {
-                if (match == null) continue;
-                evidence.append(nullToEmpty(match.getTitle())).append(' ')
-                        .append(nullToEmpty(match.getQuestion())).append(' ')
-                        .append(nullToEmpty(match.getAnswer())).append(' ')
-                        .append(nullToEmpty(match.getSectionTitle())).append(' ');
-            }
-        }
+        // 只看当前命中的主知识（kb）和本次槽位，不扫描同设备下其它候选项的答案，
+        // 否则「不加热」会因为检索到「忽冷忽热」候选而被错误套上烫伤提示。
         String text = evidence.toString().toLowerCase();
         return containsAny(text, List.of("水温", "忽冷忽热", "冷热", "一会烫", "一会凉", "忽上忽下"));
     }

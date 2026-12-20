@@ -23,9 +23,8 @@ public class DiagnosisModeResolver {
         if (ctx.isClosing() || ctx.isOffTopic() || ctx.isNeedsContext()) {
             return DiagnosisMode.KNOWLEDGE_QA; // 引擎走固定文案分支
         }
-        if (ctx.isTriedBefore()) {
-            return DiagnosisMode.REPAIR_REDIRECT;
-        }
+        // 「试过但没改善」不代表必须报修：学生可能只是试了最简单的办法。
+        // 继续走引导/操作指导，让大模型结合已收集的信息给出下一步，而不是一律劝退报修。
         if (ctx.isRepairRecommended()) {
             return DiagnosisMode.REPAIR_REDIRECT;
         }
