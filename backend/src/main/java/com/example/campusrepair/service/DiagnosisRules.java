@@ -125,14 +125,16 @@ public final class DiagnosisRules {
         if (question == null || question.isBlank()) {
             return false;
         }
-        boolean explicitNotTried = containsAny(question, List.of("没试过", "还没试", "没有试",
-                "没试", "没尝试", "没有尝试", "还没尝试", "没尝试过",
-                "没有尝试过", "尚未尝试", "未尝试"));
-        boolean positiveTried = containsAny(question, List.of("试过", "试了", "已经试", "已试"));
-        if (explicitNotTried && !positiveTried) {
-            return false;
+        List<String> notTriedPhrases = List.of("没有尝试过", "没尝试过", "还没有尝试", "还没尝试",
+                "没尝试", "没有尝试", "尚未尝试", "未尝试", "没试过", "还没试", "没有试", "没试")
+                .stream()
+                .sorted((a, b) -> Integer.compare(b.length(), a.length()))
+                .toList();
+        String cleaned = question;
+        for (String phrase : notTriedPhrases) {
+            cleaned = cleaned.replace(phrase, " ");
         }
-        return containsAny(question, TRIED_FAILED_WORDS);
+        return containsAny(cleaned, TRIED_FAILED_WORDS);
     }
 
     /** 是否整句都是收尾语（允许首尾标点和空白） */

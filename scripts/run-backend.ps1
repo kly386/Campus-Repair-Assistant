@@ -4,9 +4,15 @@
 $root = Split-Path -Parent $PSScriptRoot
 $envFile = Join-Path $root ".env"
 if (Test-Path $envFile) {
-    Get-Content $envFile | ForEach-Object {
+    Get-Content $envFile -Encoding UTF8 | ForEach-Object {
         if ($_ -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$') {
-            Set-Item -Path "env:$($Matches[1])" -Value $Matches[2]
+            $value = $Matches[2].Trim()
+            if ($value.Length -ge 2 -and (($value.StartsWith('"') -and $value.EndsWith('"')) -or ($value.StartsWith("'") -and $value.EndsWith("'")))) {
+                $value = $value.Substring(1, $value.Length - 2)
+            }
+            if ($value -ne '') {
+                Set-Item -Path "env:$($Matches[1])" -Value $value
+            }
         }
     }
     Write-Host "[run-backend] 已加载 .env（OSS 密钥已注入，不打印内容）"

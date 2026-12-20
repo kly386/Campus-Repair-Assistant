@@ -2,6 +2,7 @@ package com.example.campusrepair.service;
 
 import com.example.campusrepair.entity.AiAttachment;
 import com.example.campusrepair.repository.AiAttachmentRepository;
+import com.example.campusrepair.security.SafeUrlValidator;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -345,7 +346,9 @@ public class AiMultimodalService {
         headers.setBearerAuth(asrApiKey.trim());
         HttpEntity<byte[]> entity = new HttpEntity<>(body, headers);
 
-        String raw = rt.postForObject(normalizeBaseUrl(asrBaseUrl) + "/audio/transcriptions", entity, String.class);
+        String endpoint = SafeUrlValidator.validateConfiguredEndpoint(
+                normalizeBaseUrl(asrBaseUrl) + "/audio/transcriptions").toString();
+        String raw = rt.postForObject(endpoint, entity, String.class);
         JsonNode json = objectMapper.readTree(raw);
         return json.path("text").asText("");
     }
@@ -427,7 +430,9 @@ public class AiMultimodalService {
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.setBearerAuth(visionApiKey.trim());
         HttpEntity<String> entity = new HttpEntity<>(objectMapper.writeValueAsString(body), headers);
-        String raw = rt.postForObject(normalizeBaseUrl(visionBaseUrl) + "/chat/completions", entity, String.class);
+        String endpoint = SafeUrlValidator.validateConfiguredEndpoint(
+                normalizeBaseUrl(visionBaseUrl) + "/chat/completions").toString();
+        String raw = rt.postForObject(endpoint, entity, String.class);
         JsonNode json = objectMapper.readTree(raw);
         String content = json.path("choices").path(0).path("message").path("content").asText(null);
         if (!StringUtils.hasText(content)) {

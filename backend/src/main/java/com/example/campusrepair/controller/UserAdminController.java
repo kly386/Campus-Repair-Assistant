@@ -8,6 +8,7 @@ import com.example.campusrepair.security.RequirePermission;
 import com.example.campusrepair.service.UserAdminService;
 import com.example.campusrepair.util.RequestUtils;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -48,7 +49,7 @@ public class UserAdminController {
     @PutMapping("/{id}")
     @RequirePermission("system:user:update")
     public ApiResponse<UserView> update(@PathVariable Long id,
-                                        @RequestBody UserUpdateRequest req,
+                                        @Valid @RequestBody UserUpdateRequest req,
                                         HttpServletRequest request) {
         return ApiResponse.success("用户信息已更新",
                 userAdminService.update(id, req, AuthContext.userId(), RequestUtils.clientIp(request)));

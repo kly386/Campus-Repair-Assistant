@@ -85,6 +85,8 @@ mvn spring-boot:run
 ```
 
 > 数据库密码本地通过 `DB_PASSWORD` 覆盖，默认仅开发用；推荐写入被 `.gitignore` 排除的 `backend/src/main/resources/application-local.properties`。复制 `.env.example` 后，自助诊断聊天模板选择 DeepSeek Flash：填写 `DEEPSEEK_API_KEY`，地址为 `https://api.deepseek.com`、模型为 `deepseek-flash`（详见 [DeepSeek API 文档](https://api-docs.deepseek.com/)）。未设置 `AI_CHAT_PROVIDER` 时，后端仍默认使用智谱。报修解析继续独立使用 `AI_API_KEY`；向量化仍使用 `SILICONFLOW_API_KEY`。后端默认端口 8081。Docker Compose 开发环境包含 MySQL 和持久化 Chroma，默认启用 Chroma 检索；在根目录 `.env` 中设置 `MYSQL_ROOT_PASSWORD` 和 `SILICONFLOW_API_KEY`。未配置 Embedding Key 时仍可启动，但向量同步不可用，检索会回退到现有路径。
+>
+> 安全配置说明：`application-local.properties` 中的敏感值使用 `ENC(v1:...)` 密文，主密钥通过 `.env` 的 `CONFIG_ENC_KEY`、`PARAM_CRYPTO_KEY`、`DB_CRYPTO_KEY` 注入（可使用 `scripts/run-backend.ps1` 一键加载）；前端在根目录 `.env` 设置同一 `VITE_PARAM_CRYPTO_KEY` 后自动启用接口参数加密信封。启动时会自动迁移历史明文敏感字段与明文密码。完整说明见 [docs/安全加固策略-纯小白代码导读.md](docs/安全加固策略-纯小白代码导读.md)。
 
 ### Docker Compose 全栈（MySQL + Chroma + 后端 + 前端）
 ```bash

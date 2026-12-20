@@ -2,6 +2,7 @@ package com.example.campusrepair.service;
 
 import com.example.campusrepair.exception.AuthException;
 import com.example.campusrepair.exception.ErrorCode;
+import com.example.campusrepair.security.SafeUrlValidator;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
@@ -56,6 +57,7 @@ public class SmsCodeSender {
             log.info("[SMS-MOCK] phone={}, code={}", maskPhone(phone), code);
             return;
         }
+        SafeUrlValidator.validate(spugUrl);
         URI requestUri = UriComponentsBuilder.fromHttpUrl(spugUrl)
                 .queryParam("to", phone)
                 .queryParam("code", code)

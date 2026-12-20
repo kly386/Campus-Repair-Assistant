@@ -41,3 +41,6 @@ deploy/cluster/*.local.bat
 backups/
 deploy/certs/
 deploy/local-https/
+
+# 本地开发启动日志
+logs/*.err

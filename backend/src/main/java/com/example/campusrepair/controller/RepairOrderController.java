@@ -46,7 +46,7 @@ public class RepairOrderController {
 
     @PostMapping
     @RequirePermission("order:create")
-    public RepairOrder create(@RequestBody RepairOrder order) {
+    public RepairOrder create(@Valid @RequestBody RepairOrder order) {
         return repairOrderService.createOrder(order);
     }
 
@@ -63,7 +63,7 @@ public class RepairOrderController {
 
     @PutMapping
     @RequirePermission("order:update")
-    public RepairOrder update(@RequestBody RepairOrder order) {
+    public RepairOrder update(@Valid @RequestBody RepairOrder order) {
         return repairOrderService.updateOrder(order);
     }
 

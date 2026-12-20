@@ -10,7 +10,12 @@ import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.PropertySource;
 import org.springframework.core.env.PropertySourcesPropertyResolver;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -23,6 +28,7 @@ public class SensitiveConfigEnvironmentPostProcessor implements EnvironmentPostP
 
     @Override
     public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
+        loadLocalDotEnv(environment);
         String key = resolveKey(environment);
         Map<String, Object> decrypted = new LinkedHashMap<>();
         for (PropertySource<?> source : environment.getPropertySources()) {
@@ -50,6 +56,56 @@ public class SensitiveConfigEnvironmentPostProcessor implements EnvironmentPostP
         }
         if (!decrypted.isEmpty()) {
             environment.getPropertySources().addFirst(new MapPropertySource(DECRYPTED_SOURCE_NAME, decrypted));
+        }
+    }
+
+    /**
+     * 本地开发兼容：若工作目录或其上级存在被 .gitignore 忽略的 .env，则作为最低优先级属性源加载；
+     * 真实环境变量优先级更高，生产环境仍推荐直接注入环境变量。
+     */
+    private void loadLocalDotEnv(ConfigurableEnvironment environment) {
+        if (environment.getPropertySources().contains("localDotEnv")) {
+            return;
+        }
+        Path dir = Path.of("").toAbsolutePath();
+        for (int depth = 0; depth < 4 && dir != null; depth++, dir = dir.getParent()) {
+            Path candidate = dir.resolve(".env");
+            if (!Files.isRegularFile(candidate)) {
+                continue;
+            }
+            Map<String, Object> values = new LinkedHashMap<>();
+            try {
+                List<String> lines = Files.readAllLines(candidate, StandardCharsets.UTF_8);
+                for (int i = 0; i < lines.size(); i++) {
+                    String line = lines.get(i);
+                    if (i == 0 && line != null && line.startsWith("\uFEFF")) {
+                        line = line.substring(1);
+                    }
+                    line = line == null ? "" : line.trim();
+                    if (line.isEmpty() || line.startsWith("#")) {
+                        continue;
+                    }
+                    int idx = line.indexOf('=');
+                    if (idx <= 0) {
+                        continue;
+                    }
+                    String name = line.substring(0, idx).trim();
+                    String value = line.substring(idx + 1).trim();
+                    if (value.length() >= 2 && ((value.startsWith("\"") && value.endsWith("\""))
+                            || (value.startsWith("'") && value.endsWith("'")))) {
+                        value = value.substring(1, value.length() - 1);
+                    }
+                    if (!value.isEmpty()) {
+                        values.put(name, value);
+                    }
+                }
+            } catch (IOException e) {
+                return;
+            }
+            if (!values.isEmpty()) {
+                environment.getPropertySources().addLast(new MapPropertySource("localDotEnv", values));
+            }
+            return;
         }
     }
 

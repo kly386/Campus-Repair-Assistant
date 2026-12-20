@@ -6,6 +6,7 @@ import {
   getRefreshToken,
   setSession
 } from '../auth/session';
+import { encryptRequestBody } from '../security/paramCrypto';
 
 const http = axios.create({ baseURL: '/api', timeout: 20000 });
 const refreshClient = axios.create({ baseURL: '/api', timeout: 20000 });
@@ -46,6 +47,8 @@ function withCommonHeaders(config) {
 }
 
 http.interceptors.request.use(withCommonHeaders);
+http.interceptors.request.use(encryptRequestBody);
+refreshClient.interceptors.request.use(encryptRequestBody);
 
 async function refreshAccessToken() {
   const refreshToken = getRefreshToken();

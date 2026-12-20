@@ -4,6 +4,7 @@ import com.example.campusrepair.entity.AiUsageLog;
 import com.example.campusrepair.repository.AiUsageLogRepository;
 import com.example.campusrepair.service.AbortException;
 import com.example.campusrepair.service.DiagnosisChatStreamService;
+import com.example.campusrepair.security.SafeUrlValidator;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
@@ -115,7 +116,8 @@ public class OpenAiCompatibleDiagnosisChatStreamService implements DiagnosisChat
         }
         String body = objectMapper.writeValueAsString(requestBody);
 
-        HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/chat/completions"))
+        URI endpoint = SafeUrlValidator.validateConfiguredEndpoint(baseUrl + "/chat/completions");
+        HttpRequest request = HttpRequest.newBuilder(endpoint)
                 .header("Authorization", "Bearer " + apiKey)
                 .header("Content-Type", "application/json")
                 .header("Accept", "text/event-stream")

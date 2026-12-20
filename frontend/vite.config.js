@@ -21,6 +21,7 @@ function createProxy() {
 }
 
 export default defineConfig({
+  envDir: '..',
   plugins: [vue()],
   server: {
     host: true,

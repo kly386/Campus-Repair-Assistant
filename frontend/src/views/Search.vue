@@ -105,9 +105,11 @@
             <el-tag size="small" :type="hit.docType === 'ORDER' ? 'warning' : 'success'" effect="light">
               {{ hit.docType === 'ORDER' ? '报修工单' : hit.docType === 'KNOWLEDGE' ? '知识库' : '压测数据' }}
             </el-tag>
-            <h3 v-html="hit.titleHtml || hit.title"></h3>
+            <h3 v-if="hit.titleHtml" v-html="hit.titleHtml"></h3>
+            <h3 v-else>{{ hit.title }}</h3>
           </div>
-          <p class="result-content" v-html="hit.contentHtml || hit.content"></p>
+          <p v-if="hit.contentHtml" class="result-content" v-html="hit.contentHtml"></p>
+          <p v-else class="result-content">{{ hit.content }}</p>
           <div class="result-meta">
             <span v-if="hit.orderNo">工单号：{{ hit.orderNo }}</span>
             <span v-if="hit.building">位置：{{ hit.building }} {{ hit.room || '' }}</span>

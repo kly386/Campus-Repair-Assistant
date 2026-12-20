@@ -4,6 +4,7 @@ import com.example.campusrepair.config.AiProperties;
 import com.example.campusrepair.entity.AiUsageLog;
 import com.example.campusrepair.repository.AiUsageLogRepository;
 import com.example.campusrepair.service.AiClient;
+import com.example.campusrepair.security.SafeUrlValidator;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -101,8 +102,9 @@ public class OpenAiCompatibleAiClient implements AiClient {
         headers.setBearerAuth(properties.getApiKey());
 
         HttpEntity<String> entity = new HttpEntity<>(objectMapper.writeValueAsString(body), headers);
-        String raw = restTemplate.postForObject(
-                properties.getBaseUrl() + "/chat/completions", entity, String.class);
+        String endpoint = SafeUrlValidator.validateConfiguredEndpoint(
+                properties.getBaseUrl() + "/chat/completions").toString();
+        String raw = restTemplate.postForObject(endpoint, entity, String.class);
         JsonNode json = objectMapper.readTree(raw);
         String content = json.path("choices").path(0).path("message").path("content").asText(null);
         if (!StringUtils.hasText(content)) {

@@ -4,6 +4,7 @@ import com.example.campusrepair.config.SiliconFlowEmbeddingProperties;
 import com.example.campusrepair.entity.AiUsageLog;
 import com.example.campusrepair.repository.AiUsageLogRepository;
 import com.example.campusrepair.service.EmbeddingService;
+import com.example.campusrepair.security.SafeUrlValidator;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -183,8 +184,9 @@ public class SiliconFlowEmbeddingServiceImpl implements EmbeddingService {
     }
 
     private JsonNode callHttp(List<String> texts) throws Exception {
+        String endpoint = SafeUrlValidator.validateConfiguredEndpoint(baseUrl + "/embeddings").toString();
         String body = restClient.post()
-                .uri(baseUrl + "/embeddings")
+                .uri(endpoint)
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("model", model, "input", texts))
