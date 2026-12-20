@@ -3,7 +3,9 @@ package com.example.campusrepair.dto;
 import lombok.Data;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 智能报修解析结果
@@ -20,6 +22,9 @@ public class RepairParseResult {
 
     /** 建议工单标题（≤50字，可直接作为提交的 title） */
     private String title;
+
+    /** 一句话结论摘要（≤60字，供学生核对） */
+    private String summary;
 
     /** 故障类别名（已校验，取自 repair_category） */
     private String categoryName;
@@ -39,6 +44,8 @@ public class RepairParseResult {
     /** 紧急度 LOW/MEDIUM/HIGH（大写，与库约定一致） */
     private String emergencyLevel;
 
+    private String appointmentTime;
+
     /** 综合置信度 0~1 */
     private Double confidence;
 
@@ -47,6 +54,22 @@ public class RepairParseResult {
 
     /** 是否 mock 模式产出（前端可提示"演示数据"） */
     private boolean mock;
+
+    private RepairImageFacts imageFacts;
+
+    private Map<String, ParseFieldEvidence> fieldEvidence = new LinkedHashMap<>();
+
+    private boolean needConfirm;
+
+    private List<String> missingFields = new ArrayList<>();
+
+    private String parseId = "";
+
+    private boolean degraded = false;
+
+    private String modelVersion = "";
+
+    private List<String> similarCases = new ArrayList<>();
 
     /** 解析过程提示（如"楼栋由本地规则抽取""AI 超时已降级"） */
     private List<String> notes = new ArrayList<>();

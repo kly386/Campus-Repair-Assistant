@@ -1,11 +1,11 @@
 import http from './http';
 
 /**
- * AI 智能解析：文本 + 拍照 -> 类别/楼栋/房间/紧急度/置信度
+ * AI 智能解析：文本 + 拍照 -> 分类/楼栋/房间/紧急度/时间/字段证据
  * formData: text(故障描述) + images(照片，可多个)
  */
 export function parseRepair(formData) {
-  return http.post('/orders/parse', formData).then((r) => r.data);
+  return http.post('/orders/parse', formData, { timeout: 150000 }).then((r) => r.data);
 }
 
 /** 创建工单。 */

@@ -1,9 +1,13 @@
 <template>
-  <div class="dashboard">
+  <div ref="screenRef" class="dashboard">
     <div class="dashboard-header">
       <h2>运营数据大屏</h2>
       <div class="header-right">
+        <el-tag :type="connStatus === 'online' ? 'success' : (connStatus === 'stale' ? 'warning' : 'danger')" size="small" effect="dark">
+          {{ connStatus === 'online' ? '实时连接' : (connStatus === 'stale' ? '数据延迟' : (connStatus === 'connecting' ? '连接中' : '已断线')) }}
+        </el-tag>
         <span class="refresh-time">更新于 {{ refreshTime }}</span>
+        <el-button size="small" @click="requestScreenFullscreen(screenRef)">投屏</el-button>
         <el-button size="small" :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
       </div>
     </div>
@@ -77,6 +81,8 @@ import { Refresh } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
 import { getOverview } from '../api/dashboard';
 import { formatApiError } from '../api/http';
+import { createScreenSocket } from '../utils/screenSocket';
+import { bindScreenFit, requestScreenFullscreen } from '../utils/screenFit';
 
 // 按需注册：只打包大屏实际用到的 3 种图表、4 个组件和 Canvas 渲染器，
 // 避免整包引入 ECharts 造成的首屏 JS 体积与解析开销。
@@ -102,7 +108,11 @@ const emergencyRef = ref();
 const categoryRef = ref();
 const buildingRef = ref();
 const workerRef = ref();
+const screenRef = ref();
+const connStatus = ref('connecting');
 const charts = new Map();
+let screenSocket = null;
+let unbindFit = null;
 
 const statCards = ref([
   { label: '工单总量', value: 0, color: '#409eff' },
@@ -113,27 +123,46 @@ const statCards = ref([
   { label: '平均满意度', value: '-', color: '#67c23a' }
 ]);
 
-/** 拉取总览数据并渲染全部图表 */
 async function load() {
-  if (loading.value) return;
+  if (loading.value) {
+    return;
+  }
   loading.value = true;
   try {
     const resp = await getOverview();
-    const data = resp.data || {};
-    summary.value = data.summary || {};
-    refreshTime.value = new Date().toLocaleTimeString();
-    renderStatCards();
-    renderTrend(data.trend || []);
-    renderPie('status', statusRef.value, translateNames(data.statusDistribution, STATUS_LABEL), '状态');
-    renderPie('emergency', emergencyRef.value, translateNames(data.emergencyDistribution, EMERGENCY_LABEL), '紧急度');
-    renderBar('category', categoryRef.value, data.categoryTop || [], '故障类别');
-    renderBar('building', buildingRef.value, data.buildingTop || [], '报修量');
-    renderBar('worker', workerRef.value, data.workerTop || [], '接单量');
+    applyData(resp.data || {});
   } catch (err) {
+    connStatus.value = 'offline';
     ElMessage.error('大屏数据加载失败：' + formatApiError(err));
   } finally {
     loading.value = false;
   }
+}
+
+function applyData(data, ts) {
+  summary.value = data.summary || {};
+  refreshTime.value = ts ? new Date(ts).toLocaleTimeString() : new Date().toLocaleTimeString();
+  charts.forEach((chart) => chart.setOption({ animation: false, animationDurationUpdate: 0 }));
+  renderStatCards();
+  renderTrend(data.trend || []);
+  renderPie('status', statusRef.value, translateNames(data.statusDistribution, STATUS_LABEL), '状态');
+  renderPie('emergency', emergencyRef.value, translateNames(data.emergencyDistribution, EMERGENCY_LABEL), '紧急度');
+  renderBar('category', categoryRef.value, data.categoryTop || [], '故障类别');
+  renderBar('building', buildingRef.value, data.buildingTop || [], '报修量');
+  renderBar('worker', workerRef.value, data.workerTop || [], '接单量');
+}
+
+function applySnapshot(raw) {
+  let envelope;
+  try {
+    envelope = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!envelope?.data?.dashboard) {
+    return;
+  }
+  applyData(envelope.data.dashboard, envelope.ts);
 }
 
 /** 顶部指标卡数值 */
@@ -157,7 +186,9 @@ function translateNames(list, labelMap) {
 /** 折线图：近 14 天趋势 */
 function renderTrend(list) {
   const chart = getChart('trend', trendRef.value);
-  if (!chart) return;
+  if (!chart) {
+    return;
+  }
   chart.setOption({
     tooltip: { trigger: 'axis', confine: true },
     grid: { left: 40, right: 20, top: 30, bottom: 30 },
@@ -173,7 +204,9 @@ function renderTrend(list) {
 /** 饼图：状态 / 紧急度（恢复原样式：外标签+底部图例，半屏宽度足够展示） */
 function renderPie(key, el, list, name) {
   const chart = getChart(key, el);
-  if (!chart) return;
+  if (!chart) {
+    return;
+  }
   chart.setOption({
     tooltip: { trigger: 'item', confine: true, formatter: '{b}: {c} 单 ({d}%)' },
     legend: { bottom: 0, type: 'scroll' },
@@ -187,7 +220,9 @@ function renderPie(key, el, list, name) {
 /** 横向条形图：类别 / 楼栋 / 师傅 Top5 */
 function renderBar(key, el, list, name) {
   const chart = getChart(key, el);
-  if (!chart) return;
+  if (!chart) {
+    return;
+  }
   const data = [...list].reverse();
   chart.setOption({
     tooltip: { trigger: 'axis', confine: true, axisPointer: { type: 'shadow' } },
@@ -203,7 +238,9 @@ function renderBar(key, el, list, name) {
 
 /** 复用/懒创建 ECharts 实例：按固定 key 管理，避免依赖 DOM 上的临时属性 */
 function getChart(key, el) {
-  if (!el) return null;
+  if (!el) {
+    return null;
+  }
   let chart = charts.get(key);
   if (!chart) {
     chart = echarts.init(el);
@@ -218,10 +255,17 @@ let resizeTimer;
 onMounted(() => {
   load();
   timer = setInterval(() => {
-    if (!document.hidden) load();
+    if (!document.hidden) {
+      load();
+    }
   }, 30000);
   document.addEventListener('visibilitychange', handleVisibilityChange);
   window.addEventListener('resize', handleResize);
+  unbindFit = bindScreenFit(screenRef.value);
+  screenSocket = createScreenSocket({
+    onSnapshot: applySnapshot,
+    onStatus: (status) => { connStatus.value = status; }
+  });
 });
 
 onBeforeUnmount(() => {
@@ -229,13 +273,23 @@ onBeforeUnmount(() => {
   clearTimeout(resizeTimer);
   document.removeEventListener('visibilitychange', handleVisibilityChange);
   window.removeEventListener('resize', handleResize);
+  if (screenSocket) {
+    screenSocket.close();
+    screenSocket = null;
+  }
+  if (unbindFit) {
+    unbindFit();
+    unbindFit = null;
+  }
   charts.forEach((chart) => chart.dispose());
   charts.clear();
 });
 
 /** 从后台标签页切回时立即补一次数据，避免等待下一个轮询周期 */
 function handleVisibilityChange() {
-  if (!document.hidden) load();
+  if (!document.hidden) {
+    load();
+  }
 }
 
 /** 窗口尺寸变化时节流 resize，避免拖动窗口时高频重绘 */
@@ -248,6 +302,9 @@ function handleResize() {
 </script>
 
 <style scoped>
+.dashboard {
+  overflow: hidden;
+}
 .dashboard h2 {
   margin: 0;
 }

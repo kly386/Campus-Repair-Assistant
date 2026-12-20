@@ -1,8 +1,11 @@
 package com.example.campusrepair.service;
 
+import com.example.campusrepair.cache.RedisCacheService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -52,42 +55,100 @@ public class AuthCodeService {
     private final Map<String, Code> emailCodes = new ConcurrentHashMap<>();
     private final Map<String, WxSession> wxSessions = new ConcurrentHashMap<>();
 
-    //保存验证码
+    private final RedisCacheService cache;
+
+    public AuthCodeService() {
+        this.cache = null;
+    }
+
+    @Autowired
+    public AuthCodeService(RedisCacheService cache) {
+        this.cache = cache;
+    }
+
+    private boolean redisReady() {
+        return cache != null && cache.available();
+    }
+
     public void saveCaptcha(String captchaId, String code) {
-        //Captcha(验证码内容, 过期时间)
+        if (redisReady()) {
+            cache.set("auth:captcha:" + captchaId, code, Duration.ofMillis(CAPTCHA_TTL_MILLIS));
+            return;
+        }
         captchas.put(captchaId, new Captcha(code, System.currentTimeMillis() + CAPTCHA_TTL_MILLIS));
     }
 
     /** 图形验证码无论正确与否都立即失效，防止重放和反复猜码。 */
-    //登录时校验
     public boolean verifyCaptcha(String captchaId, String input) {
         if (captchaId == null || captchaId.isBlank() || input == null) {
             return false;
         }
-        //一进来就把这条验证码删掉，不管后面是对是错。防止重放和反复猜码。
+        if (redisReady()) {
+            String stored = cache.getDel("auth:captcha:" + captchaId);
+            return stored != null && stored.equalsIgnoreCase(input.trim());
+        }
         Captcha captcha = captchas.remove(captchaId);
-        // 验证码存在 | 没超过 5 分钟 用户输入忽略大小写、去掉首尾空格后相等
         return captcha != null && captcha.valid() && captcha.value().equalsIgnoreCase(input.trim());
     }
 
     public String generateSmsCode(String phone) {
         String code = randomCode();
+        if (redisReady()) {
+            cache.set("auth:sms:code:" + phone, code, Duration.ofMillis(CODE_TTL_MILLIS));
+            cache.delete("auth:sms:attempt:" + phone);
+            return code;
+        }
         smsCodes.put(phone, new Code(code, System.currentTimeMillis() + CODE_TTL_MILLIS, 0));
         return code;
     }
 
     public boolean verifySmsCode(String phone, String input) {
+        if (redisReady()) {
+            return verifyCodeRedis("auth:sms:code:", "auth:sms:attempt:", phone, input);
+        }
         return verifyCode(smsCodes, phone, input);
     }
 
     public String generateEmailCode(String email) {
         String code = randomCode();
-        emailCodes.put(email.toLowerCase(), new Code(code, System.currentTimeMillis() + CODE_TTL_MILLIS, 0));
+        String key = email == null ? "" : email.toLowerCase();
+        if (redisReady()) {
+            cache.set("auth:email:code:" + key, code, Duration.ofMillis(CODE_TTL_MILLIS));
+            cache.delete("auth:email:attempt:" + key);
+            return code;
+        }
+        emailCodes.put(key, new Code(code, System.currentTimeMillis() + CODE_TTL_MILLIS, 0));
         return code;
     }
 
     public boolean verifyEmailCode(String email, String input) {
+        if (redisReady()) {
+            return verifyCodeRedis("auth:email:code:", "auth:email:attempt:", email == null ? "" : email.toLowerCase(), input);
+        }
         return verifyCode(emailCodes, email.toLowerCase(), input);
+    }
+
+    private boolean verifyCodeRedis(String codePrefix, String attemptPrefix, String key, String input) {
+        if (input == null || input.isBlank()) {
+            return false;
+        }
+        String codeKey = codePrefix + key;
+        String attemptKey = attemptPrefix + key;
+        String code = cache.get(codeKey);
+        if (code == null) {
+            return false;
+        }
+        if (code.equals(input.trim())) {
+            cache.delete(codeKey);
+            cache.delete(attemptKey);
+            return true;
+        }
+        Long attempts = cache.increment(attemptKey, 1, Duration.ofMillis(CODE_TTL_MILLIS));
+        if (attempts != null && attempts >= MAX_CODE_ATTEMPTS) {
+            cache.delete(codeKey);
+            cache.delete(attemptKey);
+        }
+        return false;
     }
 
     private boolean verifyCode(Map<String, Code> store, String key, String input) {

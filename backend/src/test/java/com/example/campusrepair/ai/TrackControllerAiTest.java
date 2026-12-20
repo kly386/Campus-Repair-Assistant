@@ -11,6 +11,7 @@ import com.example.campusrepair.entity.TrackEvent;
 import com.example.campusrepair.security.LoginPrincipal;
 import com.example.campusrepair.service.BehaviorAnalyticsService;
 import com.example.campusrepair.service.TrackService;
+import com.example.campusrepair.mq.BehaviorEventPublisher;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -37,6 +38,8 @@ class TrackControllerAiTest {
     private TrackService trackService;
     @Mock
     private BehaviorAnalyticsService behaviorAnalyticsService;
+    @Mock
+    private BehaviorEventPublisher behaviorEventPublisher;
 
     @AfterEach
     void clearAuth() {
@@ -106,7 +109,7 @@ class TrackControllerAiTest {
     }
 
     private TrackController controller() {
-        return new TrackController(trackService, behaviorAnalyticsService);
+        return new TrackController(trackService, behaviorAnalyticsService, behaviorEventPublisher);
     }
 
     private void login(Long userId) {

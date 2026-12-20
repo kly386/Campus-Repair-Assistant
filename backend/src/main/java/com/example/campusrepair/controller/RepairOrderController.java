@@ -57,8 +57,9 @@ public class RepairOrderController {
     @PostMapping("/parse")
     @RequirePermission("order:create")
     public RepairParseResult parse(@RequestParam(value = "text", required = false) String text,
-                                   @RequestParam(value = "images", required = false) List<MultipartFile> images) {
-        return aiRepairParseService.parse(text, images);
+                                   @RequestParam(value = "images", required = false) List<MultipartFile> images,
+                                   @RequestParam(value = "imageTypes", required = false) List<String> imageTypes) {
+        return aiRepairParseService.parse(text, images, imageTypes);
     }
 
     @PutMapping

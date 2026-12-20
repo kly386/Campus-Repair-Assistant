@@ -7,8 +7,9 @@ import com.example.campusrepair.mq.OrderMessage;
 import com.example.campusrepair.mq.OrderMessageQueue;
 import com.example.campusrepair.mq.StreamEventPublisher;
 import com.example.campusrepair.repository.RepairOrderRepository;
+import com.example.campusrepair.service.AiParseLogService;
 import com.example.campusrepair.service.RepairOrderService;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -29,7 +30,6 @@ import java.util.Set;
  * @Version 1.0
  */
 @Service
-@RequiredArgsConstructor
 public class RepairOrderServiceImpl implements RepairOrderService {
 
     /** 合法紧急度集合（与 repair_order.emergency_level 注释约定一致） */
@@ -40,6 +40,24 @@ public class RepairOrderServiceImpl implements RepairOrderService {
     private final RepairOrderRepository repairOrderRepository;
     private final OrderMessageQueue orderMessageQueue;
     private final StreamEventPublisher streamEventPublisher;
+    private final AiParseLogService parseLogService;
+
+    @Autowired
+    public RepairOrderServiceImpl(RepairOrderRepository repairOrderRepository,
+                                  OrderMessageQueue orderMessageQueue,
+                                  StreamEventPublisher streamEventPublisher,
+                                  AiParseLogService parseLogService) {
+        this.repairOrderRepository = repairOrderRepository;
+        this.orderMessageQueue = orderMessageQueue;
+        this.streamEventPublisher = streamEventPublisher;
+        this.parseLogService = parseLogService;
+    }
+
+    public RepairOrderServiceImpl(RepairOrderRepository repairOrderRepository,
+                                  OrderMessageQueue orderMessageQueue,
+                                  StreamEventPublisher streamEventPublisher) {
+        this(repairOrderRepository, orderMessageQueue, streamEventPublisher, null);
+    }
 
     @Override
     public RepairOrder createOrder(RepairOrder order) {
@@ -67,6 +85,8 @@ public class RepairOrderServiceImpl implements RepairOrderService {
         safe.setContactPhone(order.getContactPhone());
         safe.setBackupPhone(order.getBackupPhone());
         safe.setAppointmentTime(order.getAppointmentTime());
+        safe.setAiParsedInfo(order.getAiParsedInfo());
+        safe.setAiConfidence(order.getAiConfidence());
 
         // 订单号
         if (!StringUtils.hasText(order.getOrderNo())) {
@@ -87,6 +107,9 @@ public class RepairOrderServiceImpl implements RepairOrderService {
         safe.setVersion(0);
 
         RepairOrder saved = repairOrderRepository.save(safe);
+        if (parseLogService != null) {
+            parseLogService.completeSubmit(saved.getId(), safe.getAiParsedInfo());
+        }
 
         // 提交后异步派单
         orderMessageQueue.send(new OrderMessage(OrderMessage.ORDER_SUBMITTED, saved.getId()));

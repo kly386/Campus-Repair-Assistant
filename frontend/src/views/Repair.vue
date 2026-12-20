@@ -43,11 +43,14 @@
 
         <el-form-item label="现场照片">
           <div class="upload-block">
-            <input ref="fileInput" type="file" multiple accept="image/*" @change="onFileChange" />
-            <div class="field-tip">可选，支持多张图片，便于快速判断故障</div>
+            <input ref="fileInput" type="file" multiple accept="image/jpeg,image/png,image/webp" @change="onFileChange" />
+            <div class="field-tip">最多 3 张，自动压缩并纠正方向；可标注类型帮助 AI 判断</div>
             <div v-if="files.length" class="file-list">
               <div v-for="(f, idx) in files" :key="idx + f.name" class="file-item">
                 <span class="file-name">{{ f.name }} ({{ formatSize(f.size) }})</span>
+                <el-select v-model="imageTypes[idx]" size="small" class="file-type-select" placeholder="图片类型">
+                  <el-option v-for="t in imageTypeOptions" :key="t" :label="t" :value="t" />
+                </el-select>
                 <el-button link type="danger" @click="removeFile(idx)">移除</el-button>
               </div>
               <el-button link type="info" @click="clearFiles">清空已选</el-button>
@@ -60,12 +63,24 @@
           <span class="field-tip">自动识别类型、紧急度、地点，请确认后提交</span>
         </el-form-item>
 
-        <el-alert v-if="parseResult" :title="aiAlertTitle" :type="parseResult.mock ? 'warning' : 'success'"
+        <el-alert v-if="parseResult" :title="aiAlertTitle" :type="aiAlertType"
                   :closable="false" show-icon class="parse-alert">
           <template #default>
             <div>{{ aiAlertDetail }}</div>
           </template>
         </el-alert>
+
+        <div v-if="parseResult" class="parse-evidence">
+          <div v-if="parseResult.needConfirm" class="parse-confirm-tip">请核对下列识别依据，确认后再提交</div>
+          <div v-if="imageFactText" class="parse-clue">图片线索：{{ imageFactText }}</div>
+          <div v-if="parseResult.missingFields && parseResult.missingFields.length" class="parse-missing">
+            待补充：{{ parseResult.missingFields.join('、') }}
+          </div>
+        </div>
+
+        <el-form-item v-if="parseResult && parseResult.needConfirm" label="结果确认">
+          <el-checkbox v-model="parseConfirmed">我已核对并修正 AI 回填字段</el-checkbox>
+        </el-form-item>
 
         <el-divider content-position="left">地点与时间</el-divider>
 
@@ -150,6 +165,7 @@ const formRef = ref(null)
 const fileInput = ref(null)
 
 const categories = REPAIR_CATEGORIES
+const imageTypeOptions = ['未标注', '门锁/门把手', '水龙头/水管', '插座/电闸', '空调/电器', '网络/路由器', '墙面/地面', '窗户/家具', '故障现场', '其他'];
 
 const defaultForm = () => ({
   description: '',
@@ -165,12 +181,14 @@ const defaultForm = () => ({
 
 const form = ref(defaultForm())
 const files = ref([])
+const imageTypes = ref([]);
 const submitting = ref(false)
 const submitted = ref(false)
 const orderId = ref(null)
 const attachments = ref([])
 const parsing = ref(false)
 const parseResult = ref(null)
+const parseConfirmed = ref(false);
 const handoff = ref(null)
 
 function clearHandoff() {
@@ -209,28 +227,92 @@ const rules = {
   ]
 }
 
+const aiAlertType = computed(() => {
+  const r = parseResult.value;
+  if (!r) {
+    return 'success';
+  }
+  return r.needConfirm || r.mock ? 'warning' : 'success';
+});
+
 const aiAlertTitle = computed(() => {
   const r = parseResult.value
   if (!r) return ''
-  const mockTag = r.mock ? '【模拟】' : ''
-  return `${mockTag}识别：${r.categoryName || '未识别'} / 紧急度 ${emergencyText(r.emergencyLevel)} / 置信度 ${((r.confidence || 0) * 100).toFixed(0)}%`
+  const summary = r.summary || r.title || ''
+  if (!summary) return r.needConfirm ? '请核对识别结果' : '识别完成'
+  return r.needConfirm ? `请确认：${summary}` : summary
 })
 
 const aiAlertDetail = computed(() => {
   const r = parseResult.value
   if (!r) return ''
-  const filled = []
-  if (r.categoryId) filled.push('故障类型')
-  if (r.building) filled.push('楼栋')
-  if (r.room) filled.push('房间号')
-  if (r.emergencyLevel) filled.push('紧急度')
-  const notes = (r.notes || []).filter(Boolean).join('；')
-  return `已自动回填：${filled.length ? filled.join('、') : '无'}。请核对后提交${notes ? '。' + notes : ''}`
+  const parts = []
+  if (r.categoryName) parts.push(`分类：${r.categoryName}`)
+  if (r.building) parts.push(`楼栋：${r.building}`)
+  if (r.room) parts.push(`房间：${r.room}`)
+  if (r.emergencyLevel) parts.push(`紧急度：${emergencyText(r.emergencyLevel)}`)
+  if (r.appointmentTime) parts.push(`预约：${formatAppointment(r.appointmentTime)}`)
+  return parts.join('　')
 })
-
+const imageFactText = computed(() => {
+  const facts = parseResult.value?.imageFacts
+  if (!facts) return ''
+  const parts = []
+  if (facts.deviceType) parts.push(`设备：${facts.deviceType}`)
+  if (facts.visibleText) parts.push(`可见文字：${facts.visibleText}`)
+  if (facts.faultEvidence) parts.push(`可见现象：${facts.faultEvidence}`)
+  return parts.join('；')
+})
 function emergencyText(level) {
   const map = { LOW: '一般', MEDIUM: '较急', HIGH: '紧急', low: '一般', medium: '较急', high: '紧急' }
   return map[level] || level || '-'
+}
+
+function formatAppointment(t) {
+  if (!t) return ''
+  const m = String(t).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/)
+  return m ? `${m[2]}-${m[3]} ${m[4]}:${m[5]}` : t
+}
+
+function buildConfirmedAiInfo(pr, submittedTitle) {
+  let base = {};
+  try {
+    base = JSON.parse(pr.aiParsedInfo || '{}');
+  } catch {
+    base = {};
+  }
+  const evidence = pr.fieldEvidence || {};
+  const submitted = {
+    title: submittedTitle,
+    categoryId: form.value.categoryId,
+    building: form.value.building,
+    room: form.value.room,
+    emergencyLevel: String(form.value.emergencyLevel || '').toUpperCase(),
+    appointmentTime: form.value.appointmentTime || null,
+    imageTypes: imageTypes.value.filter(Boolean)
+  };
+  const edits = {};
+  const compare = (field, key, value) => {
+    const before = evidence[field]?.value ?? null;
+    if (String(before ?? '') !== String(value ?? '')) {
+      edits[key] = { before, after: value };
+    }
+  };
+  compare('title', 'title', submittedTitle);
+  compare('category', 'categoryId', form.value.categoryId);
+  compare('building', 'building', form.value.building);
+  compare('room', 'room', form.value.room);
+  compare('emergency', 'emergencyLevel', submitted.emergencyLevel);
+  compare('appointmentTime', 'appointmentTime', submitted.appointmentTime);
+  return JSON.stringify({
+    ...base,
+    userConfirmed: true,
+    confirmed: true,
+    confirmedAt: new Date().toISOString(),
+    submitted,
+    edits,
+    needConfirm: Boolean(pr.needConfirm)
+  });
 }
 
 function categoryName(id) {
@@ -243,17 +325,112 @@ function disabledPastDate(time) {
   return time.getTime() < today.getTime()
 }
 
-function onFileChange(e) {
-  files.value = Array.from(e.target.files || [])
+async function onFileChange(e) {
+  const selected = Array.from(e.target.files || []);
+  e.target.value = '';
+  if (!selected.length) {
+    return;
+  }
+  const remaining = Math.max(0, 3 - files.value.length);
+  if (!remaining) {
+    ElMessage.warning('最多上传 3 张图片');
+    return;
+  }
+  let candidates = selected.filter((f) => f.type && f.type.startsWith('image/'));
+  if (candidates.length !== selected.length) {
+    ElMessage.warning('已忽略非图片文件');
+  }
+  if (candidates.length > remaining) {
+    ElMessage.warning(`最多保留 ${remaining} 张图片`);
+    candidates = candidates.slice(0, remaining);
+  }
+  for (const raw of candidates) {
+    if (raw.size > 20 * 1024 * 1024) {
+      ElMessage.warning(`${raw.name} 超过 20MB，已跳过`);
+      continue;
+    }
+    try {
+      const file = await prepareImageFile(raw);
+      files.value.push(file);
+      imageTypes.value.push('未标注');
+    } catch {
+      ElMessage.warning(`${raw.name} 无法处理，已跳过`);
+    }
+  }
+}
+
+async function prepareImageFile(raw) {
+  const loaded = await loadImageForCanvas(raw);
+  try {
+    const maxSide = 1600;
+    const scale = Math.min(1, maxSide / Math.max(loaded.width, loaded.height));
+    const width = Math.max(1, Math.round(loaded.width * scale));
+    const height = Math.max(1, Math.round(loaded.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(loaded.source, 0, 0, width, height);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
+    if (!blob) {
+      return raw;
+    }
+    const name = raw.name.replace(/\.[^.]+$/, '') + '.jpg';
+    return new File([blob], name, { type: 'image/jpeg', lastModified: Date.now() });
+  } finally {
+    loaded.release();
+  }
+}
+
+async function loadImageForCanvas(file) {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      return {
+        source: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        release: () => {
+          if (typeof bitmap.close === 'function') {
+            bitmap.close();
+          }
+        }
+      };
+    } catch {
+      void 0;
+    }
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = reject;
+      image.src = url;
+    });
+    return {
+      source: img,
+      width: img.naturalWidth || img.width,
+      height: img.naturalHeight || img.height,
+      release: () => URL.revokeObjectURL(url)
+    };
+  } catch (e) {
+    URL.revokeObjectURL(url);
+    throw e;
+  }
 }
 
 function removeFile(idx) {
   files.value = files.value.filter((_, i) => i !== idx)
+  imageTypes.value = imageTypes.value.filter((_, i) => i !== idx);
   if (files.value.length === 0 && fileInput.value) fileInput.value.value = ''
 }
 
 function clearFiles() {
   files.value = []
+  imageTypes.value = [];
   if (fileInput.value) fileInput.value.value = ''
 }
 
@@ -336,15 +513,37 @@ async function handleAiParse() {
     const fd = new FormData()
     fd.append('text', form.value.description || '')
     for (const f of files.value) fd.append('images', f)
+    for (const type of imageTypes.value) {
+      fd.append('imageTypes', type || '未标注');
+    }
     const r = await parseRepair(fd)
     parseResult.value = r
-    if (r.categoryId) form.value.categoryId = Number(r.categoryId)
+    parseConfirmed.value = false;
+    const notes = (r.notes || []).map((n) => String(n || ''));
+    const rateLimitNote = notes.find((n) => /429|限流|额度|频繁|繁忙|欠费|rate.?limit/i.test(n));
+    const matchedCategory = categories.find((c) => r.categoryId && c.id === Number(r.categoryId))
+      || categories.find((c) => r.categoryName && c.name === r.categoryName)
+      || categories.find((c) => r.categoryCode && c.code === r.categoryCode)
+    if (matchedCategory) form.value.categoryId = matchedCategory.id
     if (r.building) form.value.building = r.building
     if (r.room) form.value.room = r.room
     if (r.emergencyLevel) form.value.emergencyLevel = String(r.emergencyLevel).toLowerCase()
-    ElMessage.success('AI 解析完成，请核对信息后提交')
+    if (r.appointmentTime && !form.value.appointmentTime) {
+      form.value.appointmentTime = r.appointmentTime;
+    }
+    if (rateLimitNote) {
+      ElMessage.warning('智谱 API 限流/额度不足，已用规则结果降级；请稍后再试或换模型');
+    } else {
+      ElMessage.success(r.needConfirm ? 'AI 解析完成，请核对并确认后再提交' : 'AI 解析完成，请核对信息后提交');
+    }
   } catch (e) {
-    ElMessage.error('AI 解析失败：' + errText(e))
+    if (e?.code === 'ECONNABORTED' || /timeout/i.test(e?.message || '')) {
+      ElMessage.error('AI 解析超时，请稍后重试或减少图片数量');
+    } else if (e?.response?.status === 429 || /429|限流|额度|频繁|繁忙|欠费|rate.?limit/i.test(errText(e))) {
+      ElMessage.warning('智谱 API 限流/额度不足，请稍后再试或换模型');
+    } else {
+      ElMessage.error('AI 解析失败：' + errText(e))
+    }
   } finally {
     parsing.value = false
   }
@@ -357,13 +556,18 @@ async function handleSubmit() {
     ElMessage.warning('备用电话格式不正确')
     return
   }
+  if (parseResult.value?.needConfirm && !parseConfirmed.value) {
+    ElMessage.warning('请先核对 AI 解析结果并勾选确认');
+    return;
+  }
   submitting.value = true
   try {
     const pr = parseResult.value
     const h = handoff.value
     const detail = form.value.subIssue ? `【具体问题】${form.value.subIssue}\n` : ''
+    const submittedTitle = (pr && pr.title) || form.value.subIssue?.slice(0, 50) || h?.question?.slice(0, 50) || form.value.description?.slice(0, 50) || '报修';
     const order = await createOrder({
-      title: (pr && pr.title) || form.value.subIssue?.slice(0, 50) || h?.question?.slice(0, 50) || form.value.description?.slice(0, 50) || '报修',
+      title: submittedTitle,
       description: detail + (form.value.description || ''),
       categoryId: form.value.categoryId,
       building: form.value.building,
@@ -372,7 +576,7 @@ async function handleSubmit() {
       emergencyLevel: (form.value.emergencyLevel || 'low').toUpperCase(),
       contactPhone: form.value.contactPhone,
       backupPhone: form.value.backupPhone || null,
-      aiParsedInfo: pr ? pr.aiParsedInfo : (h ? JSON.stringify(diagnosisInfo(h)) : null),
+      aiParsedInfo: pr ? buildConfirmedAiInfo(pr, submittedTitle) : (h ? JSON.stringify(diagnosisInfo(h)) : null),
       aiConfidence: pr ? pr.confidence : (h ? 0.75 : null)
     })
     const newOrderId = order.id
@@ -415,7 +619,9 @@ function goToOrders() {
 function resetForm() {
   form.value = defaultForm()
   files.value = []
+  imageTypes.value = [];
   parseResult.value = null
+  parseConfirmed.value = false;
   if (fileInput.value) fileInput.value.value = ''
   formRef.value?.clearValidate()
 }
@@ -446,7 +652,14 @@ onMounted(() => {
 .file-list { margin-top: 10px; padding: 8px 12px; background: #fafbfc; border: 1px solid #ebeef5; border-radius: 6px; }
 .file-item { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
 .file-name { flex: 1; font-size: 13px; color: #606266; word-break: break-all; }
-.parse-alert { margin: 0 0 18px 96px; }
+.file-type-select { width: 132px; flex: 0 0 auto; }
+.parse-alert { margin: 0 0 12px 96px; }
+.parse-evidence { margin: 0 0 12px 96px; padding: 10px 12px; background: #fafbfc; border: 1px solid #ebeef5; border-radius: 6px; }
+.parse-confirm-tip { margin-bottom: 6px; font-size: 12px; color: #e6a23c; }
+.parse-clue { margin-bottom: 8px; font-size: 12px; color: #606266; line-height: 1.6; }
+.evidence-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.evidence-tag { max-width: 100%; white-space: normal; height: auto; }
+.parse-missing { margin-top: 8px; font-size: 12px; color: #f56c6c; }
 .success-info { margin-bottom: 12px; color: #606266; line-height: 1.8; }
 .success-info p { margin: 0; }
 .attachment-box { margin: 16px 0; text-align: left; padding: 12px 16px; background: #fafbfc; border-radius: 6px; }
@@ -454,7 +667,7 @@ onMounted(() => {
 .attachment-box ul { margin: 0; padding-left: 18px; }
 .success-actions { display: flex; justify-content: center; gap: 12px; margin-top: 8px; }
 @media (max-width: 768px) {
-  .parse-alert { margin-left: 0; }
+  .parse-alert, .parse-evidence { margin-left: 0; }
   .field-tip { display: block; margin-left: 0; margin-top: 4px; }
 }
 </style>

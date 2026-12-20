@@ -25,5 +25,9 @@ public interface AiRepairParseService {
      * @param images 用户拍照（可空）
      * @return 结构化解析结果（永不抛异常，失败自动降级）
      */
-    RepairParseResult parse(String text, List<MultipartFile> images);
+    default RepairParseResult parse(String text, List<MultipartFile> images) {
+        return parse(text, images, List.of());
+    }
+
+    RepairParseResult parse(String text, List<MultipartFile> images, List<String> imageTypes);
 }

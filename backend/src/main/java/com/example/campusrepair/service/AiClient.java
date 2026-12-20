@@ -24,11 +24,19 @@ public interface AiClient {
     ChatResponse chat(ChatRequest request);
 
     /** 调用入参 */
-    record ChatRequest(String systemPrompt, String userText, List<String> imageDataUris, String caller) {
+    record ChatRequest(String systemPrompt, String userText, List<String> imageDataUris, String caller,
+                       String modelOverride) {
+        public ChatRequest(String systemPrompt, String userText, List<String> imageDataUris, String caller) {
+            this(systemPrompt, userText, imageDataUris, caller, null);
+        }
     }
 
     /** 调用出参：content 为模型文本；tokens/耗时用于用量统计 */
     record ChatResponse(String content, Integer promptTokens, Integer completionTokens,
-                        long costMillis, boolean mock) {
+                        long costMillis, boolean mock, String model) {
+        public ChatResponse(String content, Integer promptTokens, Integer completionTokens,
+                            long costMillis, boolean mock) {
+            this(content, promptTokens, completionTokens, costMillis, mock, null);
+        }
     }
 }

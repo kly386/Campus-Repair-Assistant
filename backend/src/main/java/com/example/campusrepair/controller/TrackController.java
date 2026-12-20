@@ -7,6 +7,7 @@ import com.example.campusrepair.dto.RecommendationView;
 import com.example.campusrepair.dto.TrackEventRequest;
 import com.example.campusrepair.dto.UserProfileView;
 import com.example.campusrepair.entity.TrackEvent;
+import com.example.campusrepair.mq.BehaviorEventPublisher;
 import com.example.campusrepair.service.BehaviorAnalyticsService;
 import com.example.campusrepair.service.TrackService;
 import jakarta.validation.Valid;
@@ -45,11 +46,16 @@ public class TrackController {
 
     private final BehaviorAnalyticsService behaviorAnalyticsService;
 
+    private final BehaviorEventPublisher behaviorEventPublisher;
+
     /** 埋点上报：页面点击、点赞、收藏、分享、停留时长都走这里 */
     @PostMapping("/track")
     public ApiResponse<Void> track(@Valid @RequestBody(required = false) TrackEventRequest request) {
         try {
-            trackService.report(AuthContext.userId(), request);
+            Long userId = AuthContext.userId();
+            if (!behaviorEventPublisher.publish(userId, request)) {
+                trackService.report(userId, request);
+            }
         } catch (Exception e) {
             // 埋点是旁路功能，任何异常都不能影响用户主流程
             log.warn("[TRACK] 埋点上报失败，已忽略: {}", e.getMessage());
