@@ -14,6 +14,9 @@ import java.util.Set;
  */
 public interface ChunkVectorStoreClient {
 
+    /**
+     * 单条检索命中：向量 ID、对应分块 ID、余弦相似度（score = 1 - distance，已夹到 [-1,1]）。
+     */
     record QueryHit(String vectorId, Long chunkId, double score) {
     }
 

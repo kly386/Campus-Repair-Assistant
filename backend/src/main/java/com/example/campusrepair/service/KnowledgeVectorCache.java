@@ -75,10 +75,12 @@ public class KnowledgeVectorCache {
      */
     private volatile IndexStatus status = new IndexStatus("INIT", 0, 0, 0, null, null);
 
+/** 索引状态快照：state 见字段注释，totalRows/vectorized/failedRows 为向量化统计，lastError 为最近失败原因。 */
     public record IndexStatus(String state, int totalRows, int vectorized, int failedRows,
                               LocalDateTime refreshedAt, String lastError) {
     }
 
+/** 缓存快照元素：已上架知识条目及其向量（检索时只读遍历）。 */
     private record VectorEntry(KnowledgeBase kb, float[] vector) {
     }
 
@@ -90,7 +92,14 @@ public class KnowledgeVectorCache {
         this.documentBuilder = documentBuilder;
     }
 
-    /** 启动即加载；任何失败只记状态并清空缓存，自动走 LIKE，不让启动失败 */
+    /**
+     * 启动即加载；任何失败只记状态并清空缓存，自动走 LIKE，不让启动失败
+     *
+     * 也是全量重建入口（@PostConstruct 启动加载与事件监听器重建共用同一方法）：
+     * 先在本地构建新快照、全部成功后一次性原子替换 volatile cache（copy-on-write，
+     * 检索线程无锁读）；成功后回写每条知识的 index_status（READY/FAILED）与 index_modified_at。
+     * 失败分支一律清空旧缓存并标 FAILED——宁可降级 LIKE，也不让过期索引冒充最新结果。
+     */
     @PostConstruct
     public void refresh() {
         List<KnowledgeBase> rows;
@@ -149,6 +158,7 @@ public class KnowledgeVectorCache {
         }
     }
 
+    /** 当前缓存中的向量化条目数（管理端监控回显） */
     public int cachedSize() {
         return cache.size();
     }
@@ -158,15 +168,20 @@ public class KnowledgeVectorCache {
         return status;
     }
 
+    /** 检索相似度阈值，来自配置 rag.min-similarity（默认 0.6，低于此不进 Top3） */
     public double minSimilarity() {
         return minSimilarity;
     }
 
+    /** 当前 Embedding 模型名（来自 EmbeddingService，换模型后需全量重建才口径一致） */
     public String embeddingModel() {
         return embeddingService.modelName();
     }
 
-    /** 检索 Top3：向量余弦优先，异常/无命中降级 LIKE */
+    /**
+     * 检索 Top3：向量余弦优先，异常/无命中降级 LIKE。
+     * 返回仅含通过 minSimilarity 阈值的条目；similarity=null 表示 LIKE 降级无真实评分。
+     */
     public List<DiagnosisResult.Match> search(String question) {
         return search(question, null, TOP_K).stream()
                 .filter(DetailedHit::selected)
@@ -175,10 +190,12 @@ public class KnowledgeVectorCache {
                 .toList();
     }
 
+    /** 单条候选明细：similarity=null 表示 LIKE 降级无真实评分；selected 表示是否过阈值并入选 */
     public record DetailedHit(KnowledgeBase kb, Double similarity, Boolean passedThreshold,
                               boolean selected, String source) {
     }
 
+    /** 检索结果：searchMode ∈ VECTOR / VECTOR_LOW / LIKE / EMPTY，hits 按相似度降序 */
     public record DetailedSearchResult(String searchMode, List<DetailedHit> hits) {
     }
 
@@ -228,6 +245,7 @@ public class KnowledgeVectorCache {
         return new DetailedSearchResult("LIKE", hits);
     }
 
+    /** 强制 LIKE 降级检索（管理端对照测试用）：不碰向量缓存，similarity 恒为 null，不伪造评分 */
     public DetailedSearchResult searchLikeDetailed(String question, Long categoryId, int topK) {
         String q = question == null ? "" : question.trim();
         int k = Math.max(1, Math.min(topK, 20));
@@ -237,6 +255,10 @@ public class KnowledgeVectorCache {
         return new DetailedSearchResult("LIKE", hits);
     }
 
+    /**
+     * 公共 search(String) 的实现：委托 searchDetailed 取候选，
+     * VECTOR_LOW（有向量候选但全部未过阈值）时按原行为降级 LIKE，否则返回向量命中。
+     */
     private List<DetailedHit> search(String question, Long categoryId, int topK) {
         DetailedSearchResult r = searchDetailed(question, categoryId, topK);
         if ("VECTOR_LOW".equals(r.searchMode())) {
@@ -251,6 +273,7 @@ public class KnowledgeVectorCache {
         return r.hits();
     }
 
+/** 检索评分中间结果：知识条目 + 与查询向量的余弦相似度。 */
     private record Scored(KnowledgeBase kb, double similarity) {
     }
 
@@ -261,6 +284,7 @@ public class KnowledgeVectorCache {
                 .toList();
     }
 
+    /** LIKE 三级兜底：原文直接匹配 → 口语同义词展开（COLLOQUIAL_KEYWORDS）→ 条目关键词反查；保序去重取 topK */
     private List<KnowledgeBase> likeSearchRows(String q, Long categoryId, int topK) {
         List<KnowledgeBase> direct = searchApprovedRows(q, categoryId);
         if (!direct.isEmpty()) {
@@ -290,6 +314,7 @@ public class KnowledgeVectorCache {
                 .toList();
     }
 
+    /** 关键词条目反查问题文本：命中数多者优先，同分按 helpful 高者靠前，截取 topK */
     private List<KnowledgeBase> keywordReverseSearchRows(String q, Long categoryId, int topK) {
         String lower = q.toLowerCase();
         return repository.browseApproved(categoryId).stream()
@@ -304,6 +329,7 @@ public class KnowledgeVectorCache {
                 .toList();
     }
 
+    /** 统计问题文本命中的关键词数：同义词命中记 2 分（口语表达权重更高），普通字段命中记 1 分 */
     private int countKeywordHits(KnowledgeBase kb, String lowerQuestion) {
         int hits = 0;
         hits += countHitsInField(kb.getKeyword(), lowerQuestion);
@@ -319,6 +345,7 @@ public class KnowledgeVectorCache {
         return hits;
     }
 
+/** 统计单个字段（按 ,，、空白 切词）在问题文本中命中的长度≥2 词数。 */
     private int countHitsInField(String field, String lowerQuestion) {
         if (field == null || field.isBlank()) {
             return 0;
@@ -333,18 +360,21 @@ public class KnowledgeVectorCache {
         return hits;
     }
 
+/** 原文 LIKE 检索知识库条目并转 Match（不查文档分块），供测试/对照场景使用。 */
     private List<DiagnosisResult.Match> searchMatches(String query) {
         return searchApprovedRows(query, null).stream()
                 .map(kb -> toMatch(kb, null))
                 .toList();
     }
 
+/** 调仓库按原文搜索已上架知识，并按类别过滤（categoryId 为空不过滤）。 */
     private List<KnowledgeBase> searchApprovedRows(String query, Long categoryId) {
         return repository.searchApproved(query).stream()
                 .filter(kb -> categoryId == null || categoryId.equals(kb.getCategoryId()))
                 .toList();
     }
 
+/** 解析 JSON 字符串数组（同义词列）；空值/格式异常统一返回空列表。 */
     private List<String> readJsonList(String json) {
         if (json == null || json.isBlank()) {
             return List.of();
@@ -358,6 +388,7 @@ public class KnowledgeVectorCache {
         }
     }
 
+/** KnowledgeBase 转检索命中 Match（LIKE 降级 similarity 传 null，不伪造评分）。 */
     private DiagnosisResult.Match toMatch(KnowledgeBase kb, Double similarity) {
         DiagnosisResult.Match match = new DiagnosisResult.Match();
         match.setId(kb.getId());
@@ -370,9 +401,14 @@ public class KnowledgeVectorCache {
         return match;
     }
 
+/** null 转空串工具，供文本处理复用。 */
     private String safe(String text) {
         return text == null ? "" : text;
     }
+    /**
+     * 把本轮向量化结果回写到每条知识的 index_status（READY/FAILED）与 index_modified_at，
+     * 供管理端逐条核对索引健康度。回写失败仅告警——缓存快照已建好，不影响检索。
+     */
     private void writeBackIndexStatus(List<KnowledgeBase> rows, List<VectorEntry> loaded) {
         try {
             java.time.LocalDateTime now = java.time.LocalDateTime.now();

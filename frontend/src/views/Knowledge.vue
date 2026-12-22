@@ -38,6 +38,8 @@
 
     <el-card class="content-card" shadow="never">
       <div class="toolbar">
+        <!-- 状态 Tab 走服务端筛选（@tab-change 直接重新拉取 listKnowledge?status=...），
+             下方 filters 区的关键词/设备/故障/来源/索引状态则是纯前端 computed 过滤，两者不重复 -->
         <el-tabs v-model="activeStatus" class="status-tabs" @tab-change="load">
           <el-tab-pane label="全部" name="" />
           <el-tab-pane label="待审核" name="PENDING" />
@@ -47,6 +49,7 @@
         </el-tabs>
       </div>
 
+      <!-- 前端筛选区：只改变 filteredList，不发请求；任一条件变化会把 currentPage 重置为 1 -->
       <div class="filters">
         <el-input v-model="keyword" class="filter-item" placeholder="搜索标题/关键词/问题/答案" clearable>
           <template #prefix><el-icon><Search /></el-icon></template>
@@ -93,6 +96,8 @@
         <el-table-column label="操作" width="300" fixed="right" align="center">
           <template #default="{ row }">
             <div class="op-wrap">
+              <!-- 按钮按 reviewStatus / indexStatus 组合出现；“上线”“重试索引”本质都是把状态重新置为
+                   APPROVED（后端会顺带重建索引），所以三个入口共用 doReview(row, 'APPROVED') -->
               <el-button v-if="row.reviewStatus === 'PENDING'" class="op-btn" type="success" size="small" @click="doReview(row, 'APPROVED')">通过</el-button>
               <el-button v-if="row.reviewStatus === 'PENDING'" class="op-btn" type="danger" size="small" @click="doReview(row, 'REJECTED')">驳回</el-button>
               <el-button v-if="['OFFLINE', 'REJECTED'].includes(row.reviewStatus)" class="op-btn" type="success" size="small" plain @click="doReview(row, 'APPROVED')">上线</el-button>
@@ -106,6 +111,7 @@
         <template #empty><el-empty description="暂无数据" :image-size="72" /></template>
       </el-table>
 
+      <!-- 分页完全在前端完成：total 取筛选后的 filteredList.length，改页大小时回第 1 页 -->
       <div class="pager-bar">
         <span class="pager-total">共 {{ filteredList.length }} 条</span>
         <el-pagination
@@ -252,6 +258,8 @@
           <el-col :span="8"><el-form-item label="允许自检"><el-switch v-model="editForm.selfCheckAllowed" /></el-form-item></el-col>
         </el-row>
         <el-form-item label="必须报修条件"><el-input v-model="editForm.reportCondition" type="textarea" :rows="2" placeholder="HIGH 安全知识必须填写" /></el-form-item>
+        <!-- v-if 分支意图：只有安全等级为 HIGH 才弹出警示，且保存时 validateForm 会强制校验
+             “必须填写报修条件 + 不得含学生自修步骤”，此处只是提前告知规则 -->
         <el-alert v-if="editForm.safetyLevel === 'HIGH'" title="HIGH 安全知识：不得包含学生自行维修步骤，且必须填写必须报修条件。" type="warning" :closable="false" show-icon style="margin-bottom:12px" />
 
         <el-divider content-position="left">处理建议</el-divider>
@@ -319,6 +327,28 @@
 </template>
 
 <script setup>
+/**
+ * 知识库管理页（管理员端）
+ *
+ * 页面职责：对“结构化维修知识”做全生命周期维护——列表浏览与筛选、新增/编辑
+ * （含结构化诊断字段与处理步骤）、审核状态流转、修订历史回滚、索引与缓存状态
+ * 监控，并内嵌一个真实调用检索链路的测试台。
+ *
+ * 主要功能区：
+ *   1. 顶部统计总览：知识总数 / 待审核 / 索引失败 / 诊断解决率 / 缓存状态
+ *   2. 知识列表：状态 Tab（服务端筛选）+ 关键词、设备、故障、来源、索引状态（前端筛选）+ 前端分页
+ *   3. 结构化编辑弹窗：基本信息 → 故障描述 → 可能原因 → 安全边界 → 处理建议 → 结构化步骤 → 状态只读区
+ *   4. 修订历史弹窗：查看历史版本并一键回滚
+ *   5. 检索测试台：RAG 状态、Chroma 同步、真实检索链路测试与三阶段候选明细
+ *
+ * 调用的后端接口群（均来自 frontend/src/api/knowledge.js）：
+ *   - 列表 / 详情 / 增删改：listKnowledge、getKnowledgeAdminDetail、createKnowledge、updateKnowledge、deleteKnowledge
+ *   - 审核 / 历史 / 回滚：reviewKnowledge、listKnowledgeHistory、rollbackKnowledge
+ *   - 缓存与统计：getKnowledgeCacheStatus、refreshKnowledgeCache、getDiagnosisStats
+ *   - 检索测试与 RAG：testKnowledgeRetrieval、getRagStatus、syncRagChroma、getRetrievalLogs、getAiOverview
+ *   - 错误文案归一化：formatApiError（../api/http）
+ */
+
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -331,6 +361,7 @@ import {
 import { formatApiError } from '../api/http';
 import { REPAIR_CATEGORIES, getRepairCategoryName } from '../constants/repairCategories';
 
+// ------------------------------ 枚举字典 ------------------------------
 const STATUS_TEXT = { PENDING: '待审核', APPROVED: '已通过', REJECTED: '已驳回', OFFLINE: '已下线' };
 const CATEGORIES = REPAIR_CATEGORIES;
 const EQUIPMENT_TYPES = ['空调', '热水器', '路由器', '灯具', '门锁', '马桶', '水龙头', '插座', '窗户', '风扇', '洗衣机', '其他'];
@@ -344,6 +375,8 @@ function goDocuments() {
   router.push('/knowledge/documents');
 }
 
+// ------------------------------ 列表数据与筛选状态 ------------------------------
+// activeStatus 走服务端（load 时作为 status 参数）；其余 filter* 与 keyword 走前端 computed
 const activeStatus = ref('');
 const keyword = ref('');
 const filterEquipmentType = ref('');
@@ -351,25 +384,29 @@ const filterFaultType = ref('');
 const filterSource = ref('');
 const filterIndexStatus = ref('');
 const loading = ref(false);
-const list = ref([]);
+const list = ref([]);          // 当前状态 Tab 下的全量记录（服务端不分页，前端再分页）
 const currentPage = ref(1);
 const pageSize = ref(20);
 
+// 顶部统计卡与缓存状态
 const stats = ref({ totalKnowledge: 0, pending: 0, indexFailed: 0, solvedRateText: '-' });
 const cacheStatus = ref({});
 const cacheLoading = ref(false);
 const cacheRefreshing = ref(false);
 
+// 结构化编辑弹窗（新增 / 编辑共用一个弹窗，靠 editForm.id 是否为空区分）
 const editVisible = ref(false);
 const saving = ref(false);
 const detailLoading = ref(false);
 const editForm = ref(emptyForm());
 
+// 修订历史弹窗
 const historyVisible = ref(false);
 const historyLoading = ref(false);
 const historyRow = ref(null);
 const historyList = ref([]);
 
+// ------------------------------ 检索测试台 / RAG 状态 ------------------------------
 const retrievalForm = ref({ question: '', categoryId: undefined, topK: 5 });
 const retrievalLoading = ref(false);
 
@@ -409,18 +446,25 @@ const ragModeLabel = computed(() => {
 
 const aiOverview = ref(null);
 const aiOverviewLoading = ref(false);
+/**
+ * 加载 AI 调用 / 反馈 / 检索的运营总览，供模板里那条 ai-overview-bar 展示。
+ * 注意：当前并没有在 loadAll 中调用它，模板靠 v-if="aiOverview" 兜底，
+ * 所以该统计条默认不出现；接入时把 loadAiOverview() 加进 loadAll 即可。
+ */
 async function loadAiOverview() {
   aiOverviewLoading.value = true;
   try {
     const res = await getAiOverview();
     aiOverview.value = res?.data || null;
   } catch (e) {
+    // 总览属于附属信息，失败静默降级（清空即可），不打断页面主流程
     aiOverview.value = null;
   } finally {
     aiOverviewLoading.value = false;
   }
 }
 
+/** 拉取最近的检索日志（getRetrievalLogs(30)）。预留接口，当前页面流程未调用。 */
 async function loadRetrievalLogs() {
   retrievalLogsLoading.value = true;
   try {
@@ -433,6 +477,7 @@ async function loadRetrievalLogs() {
   }
 }
 
+/** 拉取 RAG 运行状态（hybrid / Chroma 是否启用等）；失败时把错误文案存进 ragStatusError 供顶部标签展示 */
 async function loadRagStatus() {
   ragStatusLoading.value = true;
   try {
@@ -447,6 +492,7 @@ async function loadRagStatus() {
   }
 }
 
+/** 手动触发 Chroma 向量库同步，成功后立刻刷新一次状态，让顶部标签反映同步结果 */
 async function runRagSync() {
   ragSyncLoading.value = true;
   try {
@@ -460,6 +506,7 @@ async function runRagSync() {
   }
 }
 
+/** 构造一份“空白”的结构化表单，新增与打开编辑弹窗前都用它重置，避免上一次的值残留 */
 function emptyForm() {
   return {
     id: null, title: '', keyword: '', question: '', answer: '', categoryId: null,
@@ -469,11 +516,14 @@ function emptyForm() {
   };
 }
 
+/** 兼容后端可能返回数组或 {records|list} 包装结构，并统一按 id 升序排列后写入 list */
 function normalizeList(arr) {
   const rows = Array.isArray(arr) ? arr : [];
   list.value = [...rows].sort((a, b) => (Number(a.id) || 0) - (Number(b.id) || 0));
 }
 
+// ------------------------------ 前端筛选与分页 ------------------------------
+/** 关键词（不区分大小写，命中 标题/关键词/问题/答案/设备/故障）+ 各下拉条件的组合过滤 */
 const filteredList = computed(() => {
   const kw = keyword.value.trim().toLowerCase();
   return list.value.filter((it) => {
@@ -486,11 +536,13 @@ const filteredList = computed(() => {
   });
 });
 
+/** 纯前端切片分页：先在 filteredList 完成过滤，再按 currentPage/pageSize 取窗口 */
 const pagedList = computed(() => {
   const start = (currentPage.value - 1) * pageSize.value;
   return filteredList.value.slice(start, start + pageSize.value);
 });
 
+// 任一筛选条件或状态 Tab 变化都回到第 1 页，避免停留在已超出总页数的页码
 watch([keyword, filterEquipmentType, filterFaultType, filterSource, filterIndexStatus, activeStatus], () => { currentPage.value = 1; });
 
 function rowClassName({ row }) { return row.reviewStatus === 'PENDING' ? 'row-pending' : ''; }
@@ -498,6 +550,7 @@ function statusTagType(s) { return ({ PENDING: 'warning', APPROVED: 'success', R
 function indexTagType(s) { return ({ READY: 'success', FAILED: 'danger', STALE: 'warning', PENDING: 'info' })[s] || 'info'; }
 function fmtNum(v) { return v == null || Number.isNaN(Number(v)) ? '-' : Number(v).toFixed(4); }
 
+/** 由本地 list 直接算出前三张统计卡（总数/待审核/索引失败）；“诊断解决率”另由 loadDiagnosisStats 提供 */
 function computeStats() {
   const all = list.value;
   stats.value.totalKnowledge = all.length;
@@ -509,6 +562,11 @@ function categoryName(id) {
   return getRepairCategoryName(id);
 }
 
+/**
+ * 拉取知识列表（服务端按状态 Tab 过滤）。
+ * 关键流程：请求 → 兼容 records/list/裸数组三种返回结构 → 归一化排序 → 重算统计卡
+ * → 若当前页码超出新的总页数则自动回收到最后一页；失败时清空列表并提示。
+ */
 async function load() {
   loading.value = true;
   try {
@@ -527,6 +585,7 @@ async function load() {
   }
 }
 
+/** 拉取诊断解决率，格式化成 “xx.x%” 写入 stats.solvedRateText；失败只显示 “-” */
 async function loadDiagnosisStats() {
   try {
     const resp = await getDiagnosisStats();
@@ -536,6 +595,7 @@ async function loadDiagnosisStats() {
   } catch { stats.value.solvedRateText = '-'; }
 }
 
+/** 查询知识缓存（向量/命中缓存）的当前状态，失败只弹错不改数据 */
 async function loadCacheStatus() {
   cacheLoading.value = true;
   try {
@@ -546,6 +606,7 @@ async function loadCacheStatus() {
   } finally { cacheLoading.value = false; }
 }
 
+/** 触发后端缓存重建（异步任务），完成后立刻再查一次状态，让缓存卡显示最新进度 */
 async function doRefreshCache() {
   cacheRefreshing.value = true;
   try {
@@ -556,12 +617,20 @@ async function doRefreshCache() {
   finally { cacheRefreshing.value = false; }
 }
 
+/** 页面初始化 / “刷新”按钮的统一入口：并行拉列表、诊断统计、缓存状态、RAG 状态 */
 async function loadAll() {
   await Promise.all([load(), loadDiagnosisStats(), loadCacheStatus(), loadRagStatus()]);
 }
 
+/** 新增：重置为空表单后直接开弹窗（无 id，保存时走 createKnowledge） */
 function openCreate() { editForm.value = emptyForm(); editVisible.value = true; }
 
+/**
+ * 编辑：先用列表行数据回填一份“能立刻显示”的表单（避免详情接口慢时弹窗空白），
+ * 再拉管理端详情补全 synonyms / possibleCauses / steps 等列表里没有的结构化字段；
+ * 详情失败时保留列表字段并给降级提示，不关闭弹窗。
+ * steps 里缺失 stepOrder 的会按数组下标补成 1..n。
+ */
 async function openEdit(row) {
   editVisible.value = true;
   detailLoading.value = true;
@@ -581,6 +650,7 @@ async function openEdit(row) {
   } finally { detailLoading.value = false; }
 }
 
+/** 追加一个空步骤卡片；stepOrder 暂按当前长度顺延，保存时会统一重排 */
 function addStep() {
   editForm.value.steps.push({
     stepOrder: editForm.value.steps.length + 1,
@@ -591,6 +661,11 @@ function addStep() {
   });
 }
 
+/**
+ * 保存前的业务校验，返回空串表示通过，否则返回错误文案（由 save 弹出 warning）。
+ * 规则：关键词/问题/答案必填；每个有效步骤必须明确是否由专业人员处理；
+ *       安全等级 HIGH 时额外约束——必须填写“必须报修条件”，且不允许出现学生可自行执行的步骤。
+ */
 function validateForm(f) {
   if (!f.keyword || !f.question || !f.answer) {
     return '请填写关键词、问题、答案（必填）';
@@ -611,6 +686,12 @@ function validateForm(f) {
   return '';
 }
 
+/**
+ * 提交新增 / 编辑。
+ * 关键流程：本地校验 → 组装 payload（剔除空原因、空步骤，并把 stepOrder 重排为 1..n）
+ * → 按有无 id 分流到 updateKnowledge / createKnowledge → 关弹窗并刷新列表。
+ * 新建记录由后端统一置为 PENDING（待审核）。
+ */
 async function save() {
   const f = editForm.value;
   const err = validateForm(f);
@@ -644,6 +725,13 @@ async function save() {
   finally { saving.value = false; }
 }
 
+/**
+ * 审核状态流转：确认框 → reviewKnowledge(id, status) → 刷新列表。
+ * 一个函数承载三个入口：通过 / 驳回（PENDING）、上线（OFFLINE/REJECTED→APPROVED）、
+ * 重试索引（APPROVED 但 indexStatus=FAILED 时再次置 APPROVED）。
+ * 后端把目标态设为 APPROVED 时会将 index_status 重置为 PENDING 并发布变更事件重建索引，
+ * 这正是“重试索引”按钮能生效的原因。
+ */
 async function doReview(row, status) {
   const text = STATUS_TEXT[status] || status;
   try { await ElMessageBox.confirm(`确定将「${row.title || row.question || ('#' + row.id)}」置为${text}吗？`, '操作确认', { type: 'warning' }); }
@@ -652,6 +740,7 @@ async function doReview(row, status) {
   catch (e) { ElMessage.error('操作失败：' + formatApiError(e)); }
 }
 
+/** 删除确认 → deleteKnowledge（软删）→ 刷新；文案明确提示不可恢复 */
 async function doDelete(row) {
   try { await ElMessageBox.confirm(`确定删除「${row.title || row.question || ('#' + row.id)}」吗？删除后不可恢复。`, '删除确认', { type: 'warning' }); }
   catch { return; }
@@ -659,6 +748,7 @@ async function doDelete(row) {
   catch (e) { ElMessage.error('删除失败：' + formatApiError(e)); }
 }
 
+/** 打开修订历史弹窗：记录当前行用于标题展示，并按 knowledgeId 拉取历史版本列表 */
 async function openHistory(row) {
   historyRow.value = row; historyVisible.value = true; historyLoading.value = true;
   try {
@@ -670,6 +760,10 @@ async function openHistory(row) {
   finally { historyLoading.value = false; }
 }
 
+/**
+ * 回滚到指定历史版本：确认 → rollbackKnowledge(historyId) → 关闭历史弹窗并刷新列表。
+ * 后端在回滚前会把当前内容另存一份快照（因此回滚本身也能再回滚），版本号 +1。
+ */
 async function doRollback(history) {
   try { await ElMessageBox.confirm(`确定回滚到历史 #${history.id} 吗？`, '回滚确认', { type: 'warning' }); }
   catch { return; }
@@ -677,6 +771,11 @@ async function doRollback(history) {
   catch (e) { ElMessage.error('回滚失败：' + formatApiError(e)); }
 }
 
+/**
+ * 检索测试台：把问题（可选分类、TopK）发给 /knowledge/admin/retrieval/test，
+ * 结果里同时包含最终 hits 与 向量 / BM25 / 融合 三阶段候选，供下方表格与折叠明细展示。
+ * 不做任何本地造数，相似度与排序分均为后端真实返回。
+ */
 async function runRetrievalTest() {
   const q = (retrievalForm.value.question || '').trim();
   if (!q) { ElMessage.warning('请输入测试问题'); return; }
@@ -692,6 +791,7 @@ async function runRetrievalTest() {
   finally { retrievalLoading.value = false; }
 }
 
+// 进入页面即加载：列表 + 统计 + 缓存 + RAG 状态
 onMounted(loadAll);
 </script>
 

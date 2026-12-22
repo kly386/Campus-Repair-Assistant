@@ -19,6 +19,7 @@ public interface KnowledgeStreamService {
     /** 发起一次 SSE 流式问答，立即返回 SseEmitter；conversationId 用于多轮上下文 */
     SseEmitter streamAsk(Long userId, String question, String conversationId);
 
+    /** 默认实现忽略附件直接转发 3 参重载；实现类覆盖为带附件重载以接入图片识别 */
     default SseEmitter streamAsk(Long userId, String question, String conversationId, java.util.List<Long> attachmentIds) {
         return streamAsk(userId, question, conversationId);
     }

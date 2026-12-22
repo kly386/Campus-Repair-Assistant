@@ -10,6 +10,9 @@ import java.util.List;
  *
  * <p>输入解析器输出的页/章节片段，输出去页眉页脚、按语义边界切分、带重叠与来源元数据的草稿。
  * 不做持久化。
+ *
+ * <p>由 KnowledgeDocumentIngestionServiceImpl 在解析成功后调用；返回空视为解析失败（抛
+ * DocumentParseException），非空草稿由调用方替换式写入 kb_document_chunk（review_status=PENDING）。
  */
 public interface ChunkingService {
 

@@ -19,6 +19,7 @@ import java.time.LocalDateTime;
 @Data
 public class KnowledgeStep {
 
+    /** 主键 ID（数据库自增） */
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -47,9 +48,11 @@ public class KnowledgeStep {
     @Column(name = "requires_professional", nullable = false)
     private Boolean requiresProfessional;
 
+    /** 记录创建时间 */
     @Column(name = "gmt_create")
     private LocalDateTime gmtCreate;
 
+    /** 最后修改时间 */
     @Column(name = "gmt_modified")
     private LocalDateTime gmtModified;
 }

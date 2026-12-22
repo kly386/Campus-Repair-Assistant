@@ -6,6 +6,11 @@ import org.springframework.stereotype.Component;
 
 /**
  * 文档入库任务心跳与恢复配置。
+ *
+ * <p>为入库管道的兜底调度提供参数：KbIngestionTaskRecoveryJob 用 heartbeatTimeoutMs 判断
+ * kb_ingestion_task 是否失活（WAITING/PROCESSING 卡死），KbVectorCleanupJob 用 cleanup* 配置
+ * 周期重试 kb_vector_cleanup_task（停用/删除文档后派生向量的清理）。
+ * 所有字段均可被 app.kb.task.* 前缀的配置项覆盖，关闭对应开关即停掉相关调度。
  */
 @Data
 @Component

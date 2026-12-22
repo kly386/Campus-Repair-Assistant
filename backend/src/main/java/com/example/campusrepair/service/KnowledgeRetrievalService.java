@@ -22,6 +22,14 @@ import java.util.*;
  * 知识检索服务（阶段2：本地向量/BM25/Chroma 混合检索）
  * - hybrid-enabled=false：保持原向量/LIKE 回退行为
  * - hybrid-enabled=true：BM25（本地）+向量+Chroma 结果做 RRF 融合
+ *
+ * <p>主流程（{@link #search(String, Long, String, Long)}）按“召回 → 融合 → 过滤 → 日志”四段组织：
+ * 1) 召回：知识条目向量（Chroma，失败回退本地缓存）+ 知识 BM25 + 文档分块向量/BM25，
+ *    文档两路都空时用 LIKE 兜底；2) 融合：五路候选按 docKey 去重后做 RRF(k=60) 加权融合，
+ *    文档通道权重取 app.rag.document-channel-weight（默认 0.8，防止候选量少的文档通道被淹没或反超）；
+ * 3) 过滤：先在整个融合候选集上重排序，再按 finalTopK（默认 5）截断，并做同文档分块数上限与跨设备剪枝；
+ * 4) 日志：query、BM25/向量/融合/重排/最终命中、置信度与耗时写入 knowledge_retrieval_log。
+ * 相似度阈值 minSimilarity 由 KnowledgeVectorCache 统一提供（Chroma 召回同样按它过滤）。
  */
 @Slf4j
 @Service
@@ -50,10 +58,27 @@ public class KnowledgeRetrievalService {
         return mode;
     }
 
+    /**
+     * 检索便捷入口（不带用户/会话上下文，日志中 userId 等字段为空）。
+     *
+     * @param question 用户问题 / 查询句
+     * @return 命中的知识条目与文档分块，按最终排序返回
+     */
     public List<DiagnosisResult.Match> search(String question) {
         return search(question, null, null, null);
     }
 
+    /**
+     * 混合检索主入口：召回（向量 + BM25 + 文档分块）→ RRF 融合 → 重排序 → 过滤 → 写检索日志。
+     *
+     * @param question           查询句；空白时直接返回空列表（检索模式记为 EMPTY，不写日志）
+     * @param userId             业务上下文，仅用于写 knowledge_retrieval_log 定位来源
+     * @param conversationId     会话标识，同上，仅入日志
+     * @param diagnosisSessionId 诊断会话标识，同上，仅入日志
+     * @return {@link DiagnosisResult.Match} 列表（similarity 保留原始向量相似度，RRF 融合分不写入该字段）
+     * 副作用：每次调用写一行 knowledge_retrieval_log（含各阶段命中与延迟），
+     * 并通过 ThreadLocal 记录本次检索模式，供 {@link #consumeLastSearchMode()} 读取
+     */
     public List<DiagnosisResult.Match> search(String question, Long userId, String conversationId, Long diagnosisSessionId) {
         long start = System.currentTimeMillis();
         LAST_SEARCH_MODE.remove();
@@ -63,6 +88,7 @@ public class KnowledgeRetrievalService {
             return List.of();
         }
         if (!ragProperties.isHybridEnabled()) {
+            // 关闭混合检索：沿用旧链路（本地向量/LIKE），文档分块只按剩余名额追加
             List<DiagnosisResult.Match> knowledgeMatches = knowledgeVectorCache.search(q);
             List<DiagnosisResult.Match> matches = alignEquipment(
                     mergeLegacyMatches(knowledgeMatches, documentFallbackMatches(q)), q);
@@ -75,6 +101,7 @@ public class KnowledgeRetrievalService {
         }
 
         try {
+            // 召回阶段：查询向量化只算一次，知识/文档两条向量通道共用同一个向量
             Optional<float[]> queryEmbedding = embedQuery(q);
             VectorSearch vector = vectorSearch(q, queryEmbedding,
                     Math.max(1, ragProperties.getVectorTopK()));
@@ -108,6 +135,7 @@ public class KnowledgeRetrievalService {
             if ("VECTOR_LOW".equals(vector.mode()) && knowledgeVectorHits.isEmpty()
                     && knowledgeBm25Hits.isEmpty() && documentVectorHits.isEmpty()
                     && documentBm25Hits.isEmpty() && documentLikeHits.isEmpty()) {
+                // 全通道零召回兜底：回退旧的本地向量/LIKE 检索，避免混合模式下空手而归
                 List<DiagnosisResult.Match> fallbackMatches = alignEquipment(knowledgeVectorCache.search(q), q);
                 LAST_SEARCH_MODE.set(fallbackMatches.isEmpty() ? "EMPTY" : "LIKE");
                 logSafe(buildLog(userId, conversationId, diagnosisSessionId, q, "LIKE", 3,
@@ -122,7 +150,9 @@ public class KnowledgeRetrievalService {
             List<DiagnosisResult.Match> ordered = alignEquipment(
                     reranked.stream().map(this::toMatch).toList(), q);
             List<DiagnosisResult.Match> matches = diversify(ordered, ragProperties.getFinalTopK());
+            // 过滤后仍为空时对外报告 EMPTY，避免上层把“有候选但被过滤掉”误判成有结果
             LAST_SEARCH_MODE.set(matches.isEmpty() ? "EMPTY" : mode);
+            // 置信度取融合榜首的 RRF 分（不是余弦相似度），仅作日志参考
             Double topScore = fused.isEmpty() ? null : fused.get(0).score();
             logSafe(buildLog(userId, conversationId, diagnosisSessionId, q, mode, ragProperties.getFinalTopK(),
                     toDocMaps(concat(knowledgeBm25Hits, documentBm25Hits)),
@@ -132,6 +162,7 @@ public class KnowledgeRetrievalService {
                     topScore, elapsed(start), null));
             return matches;
         } catch (Exception e) {
+            // 降级策略：混合链路任一环节异常都回退旧的本地向量/LIKE 检索，日志模式记 FALLBACK_LEGACY
             log.warn("Hybrid retrieval failed, fallback to legacy search: {}", e.getMessage());
             List<DiagnosisResult.Match> matches = alignEquipment(knowledgeVectorCache.search(q), q);
             String mode = detectMode(matches);
@@ -143,6 +174,14 @@ public class KnowledgeRetrievalService {
         }
     }
 
+    /**
+     * 管理端检索效果测试：完整跑一遍召回/融合/重排，日志上下文（userId/会话）为空；
+     * 混合模式额外写一行 searchMode=TEST_HYBRID 的检索日志。
+     *
+     * @param request 查询句、可选分类过滤（仅旧链路生效）、topK；topK 缺省 5，实际钳制在 1~20
+     * @return 各阶段候选（vectorHits / bm25Hits / fusedHits / hits=最终结果）、
+     * 检索模式、embedding 模型名与相似度阈值（来自索引状态服务，即 KnowledgeVectorCache 的 minSimilarity）
+     */
     public RetrievalTestResponse test(RetrievalTestRequest request) {
         String q = request == null ? "" : request.getQuestion();
         int topK = request == null || request.getTopK() == null ? 5 : request.getTopK();
@@ -150,7 +189,7 @@ public class KnowledgeRetrievalService {
         RetrievalTestResponse resp = new RetrievalTestResponse();
         resp.setEmbeddingModel(indexStatusService.embeddingModel());
         resp.setThreshold(indexStatusService.minSimilarity());
-        int boundedTopK = Math.max(1, Math.min(topK, 20));
+        int boundedTopK = Math.max(1, Math.min(topK, 20)); // topK 钳制到 [1,20]，防止管理员传入超大值拖垮测试
         resp.setTopK(boundedTopK);
         if (!ragProperties.isHybridEnabled()) {
             KnowledgeVectorCache.DetailedSearchResult result =
@@ -205,6 +244,11 @@ public class KnowledgeRetrievalService {
         return resp;
     }
 
+    /* ---------- 召回：查询向量化与四路候选 ---------- */
+
+    /**
+     * 查询向量化：embedding 服务缺失或异常时返回 empty，调用方据此降级到 LIKE/旧链路，不阻断检索。
+     */
     private Optional<float[]> embedQuery(String query) {
         if (embeddingService == null || query == null || query.isBlank()) {
             return Optional.empty();
@@ -217,6 +261,13 @@ public class KnowledgeRetrievalService {
         }
     }
 
+    /**
+     * 知识条目向量召回：优先走 Chroma（topK 由 app.rag.vector-top-k 决定），失败/未启用则回退本地向量缓存。
+     * 过滤口径：已删除、非 APPROVED、相似度低于 KnowledgeVectorCache.minSimilarity 的命中一律丢弃；
+     * 本地缓存返回 VECTOR_LOW 模式时再补一次 LIKE 检索（向量分数不足时的兜底）。
+     *
+     * @return mode 为 CHROMA / VECTOR / LIKE / VECTOR_LOW，供后续 resolveMode 生成检索模式标签
+     */
     private VectorSearch vectorSearch(String query, Optional<float[]> queryEmbedding, int topK) {
         if (chromaVectorStoreClient != null && chromaVectorStoreClient.enabled()
                 && queryEmbedding != null && queryEmbedding.isPresent()) {
@@ -234,6 +285,7 @@ public class KnowledgeRetrievalService {
                     List<ScoredDoc> hits = new ArrayList<>();
                     for (var hit : chromaHits) {
                         KnowledgeBase kb = byId.get(hit.knowledgeId());
+                        // 可见性 + 阈值双重过滤：Chroma 只存向量，状态必须回表确认；分数低于 minSimilarity 视为未命中
                         if (kb == null || Boolean.TRUE.equals(kb.getIsDeleted())
                                 || !"APPROVED".equals(kb.getReviewStatus())
                                 || hit.score() < knowledgeVectorCache.minSimilarity()) {
@@ -257,6 +309,7 @@ public class KnowledgeRetrievalService {
         }
         List<ScoredDoc> hits = result.hits().stream()
                 .filter(hit -> hit.kb() != null && hit.kb().getId() != null)
+                // VECTOR 源只保留通过阈值的候选（selected=true）；LIKE 源无相似度概念，原样保留
                 .filter(hit -> !"VECTOR".equals(hit.source()) || hit.selected())
                 .map(hit -> new ScoredDoc(RetrievedDoc.fromKnowledge(hit.kb()),
                         hit.similarity() == null ? 0.0 : hit.similarity(),
@@ -265,6 +318,7 @@ public class KnowledgeRetrievalService {
         return new VectorSearch(result.searchMode(), hits);
     }
 
+    /** 文档分块向量通道：查询向量为空或服务未注入时直接返回空（相当于该通道缺席，不影响其余通道） */
     private List<ScoredDoc> documentVectorSearch(float[] embedding, int topK) {
         if (documentChunkSearchService == null || embedding == null) {
             return List.of();
@@ -275,10 +329,11 @@ public class KnowledgeRetrievalService {
                     .toList();
         } catch (Exception e) {
             log.warn("document chunk vector search failed: {}", e.getMessage());
-            return List.of();
+            return List.of(); // 降级：单通道异常只丢该通道，不拖垮整体检索
         }
     }
 
+    /** 文档分块 BM25 通道：受 app.rag.bm25-enabled 开关控制，异常时返回空列表 */
     private List<ScoredDoc> documentBm25Search(String query, int topK) {
         if (documentChunkSearchService == null) {
             return List.of();
@@ -293,6 +348,7 @@ public class KnowledgeRetrievalService {
         }
     }
 
+    /** 文档分块 LIKE 兜底通道：仅在向量与 BM25 两路都空时启用 */
     private List<ScoredDoc> documentLikeSearch(String query, int topK) {
         if (documentChunkSearchService == null) {
             return List.of();
@@ -307,11 +363,16 @@ public class KnowledgeRetrievalService {
         }
     }
 
+    /** RetrievedDoc → ScoredDoc 适配：source 缺失时按 CHROMA 处理，vectorSimilarity 可能为 null（BM25/LIKE 无相似度） */
     private ScoredDoc toScoredDoc(RetrievedDoc doc) {
         String source = doc.getSource() == null ? "CHROMA" : doc.getSource();
         return new ScoredDoc(doc, doc.getScore(), source, doc.getVectorSimilarity());
     }
 
+    /**
+     * 非混合链路的文档召回兜底：BM25 开启时先 BM25，为空再补 LIKE（BM25 关闭则直接 LIKE），
+     * 结果与知识条目按剩余名额合并。
+     */
     private List<DiagnosisResult.Match> documentFallbackMatches(String query) {
         if (documentChunkSearchService == null) {
             return List.of();
@@ -344,6 +405,10 @@ public class KnowledgeRetrievalService {
         return merged;
     }
 
+    /**
+     * 生成日志/对外可见的检索模式标签：CHROMA_VECTOR（纯向量）、HYBRID_CHROMA_RRF（Chroma+融合）、
+     * HYBRID_VECTOR_ONLY（仅本地向量，无 BM25/文档命中）、HYBRID_RRF（多通道融合）、LIKE（纯模糊匹配）。
+     */
     private String resolveMode(String vectorMode, List<ScoredDoc> knowledgeBm25Hits, boolean hasDocument) {
         if ("CHROMA".equals(vectorMode)) {
             return (knowledgeBm25Hits.isEmpty() && !hasDocument) ? "CHROMA_VECTOR" : "HYBRID_CHROMA_RRF";
@@ -354,6 +419,13 @@ public class KnowledgeRetrievalService {
         return (knowledgeBm25Hits.isEmpty() && !hasDocument) ? "HYBRID_VECTOR_ONLY" : "HYBRID_RRF";
     }
 
+    /* ---------- 重排序 ---------- */
+
+    /**
+     * 对融合后的候选整体重排序：重排器未启用/候选为空时原样返回（即按 RRF 分排序）。
+     * 重排器只输出 Match，这里用 docKey 反查回 ScoredDoc，因此调用方必须保证 Match 与 ScoredDoc 的 key 一致
+     * （见 {@link #matchKey(DiagnosisResult.Match)}）。
+     */
     private List<ScoredDoc> rerankDocs(String query, List<ScoredDoc> docs) {
         if (reranker == null || !reranker.enabled() || docs.isEmpty()) {
             return docs;
@@ -371,6 +443,7 @@ public class KnowledgeRetrievalService {
                 .toList();
     }
 
+    /** 候选唯一键：文档分块用 chunk:<chunkId>，知识条目用 kb:<knowledgeId>，融合与日志都靠它对齐 */
     private String matchKey(DiagnosisResult.Match match) {
         if (match == null) {
             return null;
@@ -381,6 +454,14 @@ public class KnowledgeRetrievalService {
         return "kb:" + match.getId();
     }
 
+    /* ---------- 召回：知识条目 BM25（本地现算） ---------- */
+
+    /**
+     * 对全部已审核知识条目做本地 BM25 打分（无倒排索引，遍历内存数据现算）。
+     * 公式：score = Σ idf × tf/(tf+1.2)，idf = ln(1+(n-df+0.5)/(df+0.5))，即 BM25 常用形式中 k1=1.2、
+     * 忽略字段长度归一化（文本长度差异不大时影响有限，换取实现简单）。
+     * 只保留分数 &gt; 0 的条目，降序取前 topK；vectorSimilarity 置 null（词面分不能当相似度阈值用）。
+     */
     private List<ScoredDoc> bm25Search(String query, int topK) {
         List<KnowledgeBase> rows = knowledgeBaseRepository.browseApproved(null);
         if (rows.isEmpty()) return List.of();
@@ -418,7 +499,17 @@ public class KnowledgeRetrievalService {
         return scored.stream().limit(Math.max(1, topK)).toList();
     }
 
-    /** 四路召回统一融合：按 docKey 去重后累加 RRF 分（k=60），支持通道权重 */
+    /* ---------- 融合：RRF ---------- */
+
+    /**
+     * 多路召回统一融合：按 docKey 去重后累加 RRF 分（k=60），支持通道权重。
+     * RRF 分 = Σ weight × 1/(k+排名+1)：只用名次不用原始分数，规避 BM25 分与余弦相似度量纲不一致的问题；
+     * k=60 是 RRF 论文推荐值，让第 1 名与第 20 名的差距保持平缓，避免某一路的头部结果独占榜首。
+     * 排序确定性：分数相同再比向量相似度、最后比 docKey，避免 HashMap 迭代顺序影响名次。
+     *
+     * @param channels 各通道候选及其权重（文档通道默认 0.8，见 app.rag.document-channel-weight）
+     * @param topK     融合后截断条数（app.rag.fusion-top-k，默认 30），必须大于等于 1
+     */
     private List<ScoredDoc> rrfFuse(List<Channel> channels, int topK) {
         Map<String, ScoredDoc> byKey = new HashMap<>();
         Map<String, Double> rrf = new HashMap<>();
@@ -453,6 +544,7 @@ public class KnowledgeRetrievalService {
         return out.stream().limit(Math.max(1, topK)).toList();
     }
 
+/** 取融合结果对应的文档唯一键（文档分块/知识库通用），空对象兜底空串以便排序比较。 */
     private String docKeyOf(ScoredDoc doc) {
         if (doc == null || doc.doc() == null || doc.doc().getDocKey() == null) {
             return "";
@@ -460,6 +552,11 @@ public class KnowledgeRetrievalService {
         return doc.doc().getDocKey();
     }
 
+    /**
+     * 单通道 RRF 累加：第 i 名（0 起）贡献 weight/(k+i+1)；同一 docKey 在多个通道出现则分数相加。
+     * 同时记录该 docKey 的最高向量相似度，作为同分排序与日志展示用（融合分本身不可解释为相似度）。
+     * weight ≤ 0 的通道直接忽略，便于配置侧关掉某一路。
+     */
     private void applyRrf(List<ScoredDoc> hits, double weight, Map<String, ScoredDoc> byKey,
                           Map<String, Double> rrf, Map<String, Double> bestVecSim, int k) {
         if (hits == null || weight <= 0) return;
@@ -478,7 +575,13 @@ public class KnowledgeRetrievalService {
         }
     }
 
-    /** 同一文档最多保留 N 个分块，避免一篇手册占满 Top-K；知识条目不限制 */
+    /* ---------- 过滤：Top-K 截断与同文档多样性 ---------- */
+
+    /**
+     * 同一文档最多保留 N 个分块，避免一篇手册占满 Top-K；知识条目不限制。
+     * topK 为最终返回条数上限（app.rag.final-top-k，默认 5）；
+     * 单文档分块数上限取 app.rag.max-chunks-per-document（默认 3），超出即跳过该分块继续向后取。
+     */
     private List<DiagnosisResult.Match> diversify(List<DiagnosisResult.Match> matches, int topK) {
         if (matches == null || matches.isEmpty()) {
             return matches;
@@ -504,6 +607,7 @@ public class KnowledgeRetrievalService {
         return out;
     }
 
+/** 合并多路召回结果（忽略 null/空列表），保持通道先后顺序供后续融合/日志使用。 */
     @SafeVarargs
     private final List<ScoredDoc> concat(List<ScoredDoc>... lists) {
         List<ScoredDoc> out = new ArrayList<>();
@@ -533,12 +637,18 @@ public class KnowledgeRetrievalService {
         return out;
     }
 
+    /** 一路召回候选及其融合权重；紧凑构造器把 null 归一为空列表，融合循环无需再判空 */
     private record Channel(List<ScoredDoc> hits, double weight) {
         private Channel {
             hits = hits == null ? List.of() : hits;
         }
     }
 
+    /**
+     * ScoredDoc → 对外 Match：文档分块的 id 取 chunkId、知识条目取 knowledgeId，
+     * 并按 sourceType 携带文档名/页码/章节等展示字段。
+     * similarity 只写原始向量相似度，融合分不写入（见方法内英文注释）。
+     */
     private DiagnosisResult.Match toMatch(ScoredDoc scored) {
         RetrievedDoc d = scored.doc();
         DiagnosisResult.Match m = new DiagnosisResult.Match();
@@ -567,6 +677,9 @@ public class KnowledgeRetrievalService {
      * Without this, "门把手松动" can be dominated by "水龙头把手松动" and the
      * downstream model keeps explaining why it is not a water problem.
      * Only prunes cross-domain hits when at least one in-domain hit exists.
+     *
+     * <p>中文要点：从查询与候选文本中识别设备品类（见 {@link #detectEquipment(String)}），
+     * 只要存在同设备候选就丢弃跨设备候选；没有任何同设备候选时保留原顺序不动。
      */
     private List<DiagnosisResult.Match> alignEquipment(List<DiagnosisResult.Match> matches, String query) {
         if (matches == null || matches.size() < 2) return matches;
@@ -593,12 +706,17 @@ public class KnowledgeRetrievalService {
         return out;
     }
 
+/** 拼接命中的检索文本（标题/问题/文档名/章节），供设备品类识别使用。 */
     private String matchText(DiagnosisResult.Match m) {
         if (m == null) return "";
         return safe(m.getTitle()) + " " + safe(m.getQuestion()) + " "
                 + safe(m.getDocumentName()) + " " + safe(m.getSectionTitle());
     }
 
+    /**
+     * 关键词命中数最多的品类即为查询/文本所属设备，命中数相同取首现位置最靠前者；
+     * 一个关键词都没命中时返回 null（调用方视为“不参与剪枝”）。
+     */
     private String detectEquipment(String text) {
         if (text == null || text.isBlank()) return null;
         String t = text.toLowerCase(Locale.ROOT);
@@ -630,6 +748,7 @@ public class KnowledgeRetrievalService {
 
     private static final Map<String, List<String>> EQUIPMENT_KEYWORDS = createEquipmentKeywords();
 
+/** 设备关键词表（按设备品类归组）：用于从查询和候选中识别设备，做跨设备命中过滤。 */
     private static Map<String, List<String>> createEquipmentKeywords() {
         Map<String, List<String>> map = new LinkedHashMap<>();
         // 家电放前面：像“洗衣机门打不开”同时含“门打不开”，优先归到家电而不是门锁。
@@ -645,11 +764,17 @@ public class KnowledgeRetrievalService {
         return Collections.unmodifiableMap(map);
     }
 
+/** 知识库条目的 BM25 文档文本：结构化字段展开文本 + 答案正文。 */
     private String bm25DocText(KnowledgeBase kb) {
         return documentBuilder.build(kb) + " " + safe(kb.getAnswer());
     }
+/** null 安全的空串兜底。 */
     private String safe(String text) { return text == null ? "" : text; }
 
+    /**
+     * BM25 分词兜底（无中文分词器）：转小写并剔除中英文数字以外的字符后按空白切分；
+     * 含中文且长度 &gt; 2 的词块额外产出 2-gram（同时保留原词块），让短查询也能部分命中长标题。
+     */
     private List<String> tokens(String text) {
         if (text == null) return List.of();
         String cleaned = text.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9\\u4e00-\\u9fa5]+", " ");
@@ -670,12 +795,16 @@ public class KnowledgeRetrievalService {
         return out;
     }
 
+    /* ---------- 结果日志：模式标记与 knowledge_retrieval_log ---------- */
+
+    /** 旧链路的模式判定：有相似度即视为向量命中（VECTOR），否则是 LIKE 模糊命中，空结果记 EMPTY */
     private String detectMode(List<DiagnosisResult.Match> matches) {
         if (matches == null || matches.isEmpty()) return "EMPTY";
         boolean hasSim = matches.stream().anyMatch(m -> m.getSimilarity() != null);
         return hasSim ? "VECTOR" : "LIKE";
     }
 
+    /** Match 列表 → 日志 JSON 结构：{id, score=原始相似度, source=阶段标签} */
     private List<Map<String, Object>> toHitMaps(List<DiagnosisResult.Match> matches, String source) {
         if (matches == null) return List.of();
         List<Map<String, Object>> list = new ArrayList<>();
@@ -689,6 +818,7 @@ public class KnowledgeRetrievalService {
         return list;
     }
 
+    /** ScoredDoc 列表 → 日志 JSON 结构：{id, docKey, sourceType, score=本阶段分数, source=通道} */
     private List<Map<String, Object>> toDocMaps(List<ScoredDoc> docs) {
         if (docs == null) return List.of();
         List<Map<String, Object>> list = new ArrayList<>();
@@ -705,6 +835,14 @@ public class KnowledgeRetrievalService {
         return list;
     }
 
+    /**
+     * 组装 knowledge_retrieval_log 一行（真正落库由 {@link #logSafe} 完成）。
+     *
+     * <p>bm25/vector/fused/reranked/finalHits：五个阶段的命中快照，序列化为 JSON 存入对应字段，便于回放对比；
+     * confidence 融合榜首分数（RRF 分，非余弦相似度），为空表示本次没有融合候选；
+     * latencyMs 本次检索耗时（毫秒）；error 为降级/异常原因，正常链路为 null。
+     * 副作用：仅返回实体，不落库；hasReliableEvidence 由 finalHits 是否非空推导
+     */
     private KnowledgeRetrievalLog buildLog(Long userId, String conversationId, Long diagnosisSessionId,
                                            String query, String mode, int topK,
                                            List<Map<String, Object>> bm25, List<Map<String, Object>> vector,
@@ -731,6 +869,7 @@ public class KnowledgeRetrievalService {
         return logRow;
     }
 
+    /** 落库检索日志；写失败只记 debug，绝不影响检索结果返回（日志是旁路） */
     private void logSafe(KnowledgeRetrievalLog row) {
         try {
             retrievalLogRepository.save(row);
@@ -740,12 +879,15 @@ public class KnowledgeRetrievalService {
         }
     }
 
+/** 测试响应里的 JSON 序列化兜底：失败返回 null，不影响主流程。 */
     private String toJson(Object o) {
         try { return objectMapper.writeValueAsString(o); } catch (Exception e) { return null; }
     }
 
+/** 计算耗时毫秒数（非负 int），用于检索日志 latencyMs。 */
     private int elapsed(long start) { return (int) Math.max(0, System.currentTimeMillis() - start); }
 
+    /** 旧链路详细命中 → 测试响应 Hit（selected 表示该候选是否通过阈值被真正选用） */
     private RetrievalTestResponse.Hit toResponseHit(KnowledgeVectorCache.DetailedHit h, boolean selected) {
         RetrievalTestResponse.Hit hit = new RetrievalTestResponse.Hit();
         hit.setKnowledgeId(h.kb() == null ? null : h.kb().getId());
@@ -759,6 +901,10 @@ public class KnowledgeRetrievalService {
         return hit;
     }
 
+    /**
+     * ScoredDoc 列表 → 测试响应 Hit：similarity 存原始向量相似度，rankScore 存本阶段分数
+     * （BM25/RRF/重排名次分，量纲不同仅作展示）。
+     */
     private List<RetrievalTestResponse.Hit> toResponseHitsFromDocs(List<ScoredDoc> docs) {
         if (docs == null) return List.of();
         List<RetrievalTestResponse.Hit> list = new ArrayList<>();
@@ -771,6 +917,7 @@ public class KnowledgeRetrievalService {
             hit.setCategoryId(doc == null ? null : doc.getCategoryId());
             hit.setSimilarity(d.vectorSimilarity());
             hit.setRankScore(d.score());
+            // 只有向量源才有“过阈值”概念；BM25/RRF/LIKE 分数不参与相似度阈值，置 null
             hit.setPassedThreshold("VECTOR".equals(d.source()) ? Boolean.TRUE : null);
             hit.setSelected(true);
             hit.setSource(d.source());
@@ -779,6 +926,15 @@ public class KnowledgeRetrievalService {
         return list;
     }
 
+    /* ---------- 索引同步：Chroma 向量库 ---------- */
+
+    /**
+     * 将全部已审核知识批量向量化并 upsert 到 Chroma，同时清理 Chroma 中已不存在于审核列表的残影。
+     *
+     * @return 结果 Map：enabled/totalApproved/synced/failed/staleRemoved/success/message，
+     * message 为中文可读结论；Chroma 未启用、collection 不可用、upsert 失败都返回 success=false 并说明原因
+     * 副作用：调用 embeddingService.embedBatch、写 Chroma、回写每条知识的 indexStatus（READY/FAILED）
+     */
     public java.util.Map<String, Object> syncChromaIndex() {
         java.util.Map<String, Object> result = new java.util.LinkedHashMap<>();
         if (!chromaVectorStoreClient.enabled()) {
@@ -884,6 +1040,10 @@ public class KnowledgeRetrievalService {
         return result;
     }
 
+    /**
+     * 回写每条知识的索引状态：本次同步成功=READY，否则=FAILED，并更新 indexModifiedAt。
+     * 写库失败只告警，不阻断同步结果返回。
+     */
     private void markIndexStatus(List<KnowledgeBase> rows, java.util.Set<Long> syncedIds) {
         if (rows == null || rows.isEmpty()) return;
         try {
@@ -899,7 +1059,13 @@ public class KnowledgeRetrievalService {
         }
     }
 
+    /**
+     * 单条候选：doc 为统一文档模型；score 为本阶段分数（BM25 原始分 / 向量相似度 / RRF 融合分）；
+     * source 标记产出通道（CHROMA / VECTOR / LIKE / BM25 / RRF）；
+     * vectorSimilarity 为原始余弦相似度，BM25、RRF 阶段可能为 null。
+     */
     private record ScoredDoc(RetrievedDoc doc, double score, String source, Double vectorSimilarity) {}
 
+    /** 向量召回结果：mode 为 CHROMA 或本地缓存模式（VECTOR / LIKE / VECTOR_LOW） */
     private record VectorSearch(String mode, List<ScoredDoc> hits) {}
 }

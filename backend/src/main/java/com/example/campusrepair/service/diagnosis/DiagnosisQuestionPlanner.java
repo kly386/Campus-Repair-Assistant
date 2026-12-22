@@ -9,10 +9,18 @@ import java.util.*;
 
 /**
  * 引导式追问规划器（第一版：规则 + 知识结构，不使用其他 Top-K 标准问题）
+ *
+ * 自助诊断链路里负责"问什么、问到什么程度"：
+ * SLOT_RULES 是槽位规则表（槽位名 → 追问文案 → 抽槽关键词 → 建议选项），
+ * updateContext / applyPendingAnswer 负责从历史与本轮回答里抽槽，
+ * planNextQuestion 按设备相关的优先级挑出下一个缺失槽位，一次只返回一个问题。
+ * 全程受 MAX_CLARIFICATION_QUESTIONS=3 与 askedSlots 双重约束，保证同一槽位不被原样重复追问。
+ * 产出的 pendingQuestion 随 structuredData 落库，下一轮由引擎识别学生是否已作答。
  */
 @Component
 public class DiagnosisQuestionPlanner {
 
+    /* ---------- 固定追问文案与追问次数上限（改动会直接影响落库的历史问题文本） ---------- */
     private static final String WATER_USE_QUESTION =
             "水温忽冷忽热时，宿舍里是否也有人同时在用其他水龙头？";
     private static final String WATER_SOURCE_QUESTION =
@@ -33,6 +41,7 @@ public class DiagnosisQuestionPlanner {
             "停电前后有没有闻到焦味、看到烟或火花，或听到异常声响？";
     private static final int MAX_CLARIFICATION_QUESTIONS = 3;
 
+    /* ---------- 槽位规则表：槽位名 → 追问文案 → 抽槽关键词 → 前端建议选项（顺序即追问优先级兜底顺序） ---------- */
     private static final List<SlotRule> SLOT_RULES = List.of(
             new SlotRule("power", "设备现在还有通电/有反应吗？",
                     List.of("通电", "没电", "断电", "电源", "指示灯", "亮", "不亮", "没反应"),
@@ -82,6 +91,17 @@ public class DiagnosisQuestionPlanner {
                     List.of("有焦味、烟或火花", "没有这些情况", "不确定"))
     );
 
+    /* ---------- 槽位收集：从历史与本轮回答里抽槽 ---------- */
+
+    /**
+     * 从"上一轮追问 + 学生本轮回答 + 全部历史问题"里抽取信息槽，写入 ctx.collectedSlots。
+     *
+     * @param ctx     本轮上下文，直接被就地修改（副作用：抽槽、推断并归一化 equipmentType）
+     * @param question 学生本轮原话
+     * @param history 本会话历史轮次，用于识别"上一轮问过哪个槽位"
+     * 两条路径：① 上一轮确实问过该问题且这句是对它的回答 → 按答案分类落槽；
+     * ② 否则退化为关键词命中落槽（值为 mentioned，只证明"提过"不证明"确认过"）。
+     */
     public void updateContext(DiagnosisContext ctx, String question, List<DiagnosisSession> history) {
         if (ctx.getCollectedSlots() == null) ctx.setCollectedSlots(new HashMap<>());
         String allText = collectText(question, history).toLowerCase();
@@ -131,6 +151,7 @@ public class DiagnosisQuestionPlanner {
         }
     }
 
+/** 热水器水源分类：unknown/central/gas/solar/heat_pump/electric/individual，无法判断返回 null。 */
     private String classifyWaterSource(String answer) {
         if (containsAny(answer, "不确定", "不知道", "不清楚", "说不清")) return "unknown";
         if (containsAny(answer, "集中")) return "central";
@@ -142,6 +163,7 @@ public class DiagnosisQuestionPlanner {
         return null;
     }
 
+/** 路由器指示灯回答分类：明确说了指示灯状态记 identified，不确定记 unknown，否则 null。 */
     private String classifyRouterIndicator(String answer) {
         if (containsAny(answer, "不确定", "不知道", "不清楚", "看不清")) return "unknown";
         if (containsAny(answer, "los", "pon", "wan", "internet", "光信号", "网络灯", "电源灯")) {
@@ -150,6 +172,7 @@ public class DiagnosisQuestionPlanner {
         return null;
     }
 
+/** 断网范围分类：全宿舍 all / 个别设备 some / 不确定 unknown。 */
     private String classifyRouterScope(String answer) {
         if (containsAny(answer, "不确定", "不知道", "不清楚")) return "unknown";
         if (containsAny(answer, "所有设备", "全宿舍", "大家都", "所有人都")) return "all";
@@ -157,6 +180,15 @@ public class DiagnosisQuestionPlanner {
         return null;
     }
 
+    /**
+     * 把学生对 pendingQuestion 的回答落进槽位（引擎在识别出"这句是在回答上一轮追问"时调用）。
+     *
+     * @param ctx             本轮上下文，就地写入 collectedSlots
+     * @param answer          学生本轮原话
+     * @param pendingQuestion 上一轮追问原文，用于反查它对应哪个槽位
+     * 无副作用地直接返回：入参为空、或答案是"其他，请直接描述"这类占位选项时，
+     * 不能把它当成已描述的现象存下来，否则会污染后续判断。
+     */
     public void applyPendingAnswer(DiagnosisContext ctx, String answer, String pendingQuestion) {
         if (ctx == null || answer == null || answer.isBlank() || pendingQuestion == null) {
             return;
@@ -201,12 +233,23 @@ public class DiagnosisQuestionPlanner {
         }
     }
 
+/** 是否为热水器用水相关槽位（这几类不能用“是的”批量填）。 */
     private boolean isWaterSlot(String slot) {
         return "water_use_context".equals(slot)
                 || "water_use_correlation".equals(slot)
                 || "water_flow_context".equals(slot);
     }
 
+    /**
+     * 判断学生这句是不是在回答上一轮追问。
+     *
+     * @param answer          学生本轮原话
+     * @param pendingQuestion 上一轮追问原文
+     * @param options         上一轮随 structuredData 落库的建议选项（可空）
+     * @return 是回答则返回 true；判定链依次为：选项精确匹配 → 是/否类短确认 →
+     *         槽位答案分类命中 → 症状/路由器灯的自由描述 → 停电类相关回答
+     *         （放得比较宽，宁可当成回答多收一个槽，也不要让追问卡死）
+     */
     public boolean isAnswerToPendingQuestion(String answer, String pendingQuestion, List<String> options) {
         if (answer == null || answer.isBlank() || pendingQuestion == null) {
             return false;
@@ -240,6 +283,7 @@ public class DiagnosisQuestionPlanner {
         return isOutageSlot(slot) && isOutageRelatedAnswer(normalized);
     }
 
+/** 上一轮助手回答里是否问过指定追问（按问题文本包含关系判断）。 */
     private boolean wasAskedInLatestAnswer(String question, List<DiagnosisSession> history) {
         if (history == null || history.isEmpty()) {
             return false;
@@ -248,6 +292,7 @@ public class DiagnosisQuestionPlanner {
         return answer != null && answer.contains(question);
     }
 
+/** 用水上下文分类：同时/偶尔有人用水记 yes，明确否认记 no，不确定记 unknown。 */
     private String classifyWaterUseAnswer(String answer) {
         String normalized = normalize(answer);
         if (normalized.isEmpty()) {
@@ -268,6 +313,7 @@ public class DiagnosisQuestionPlanner {
         return null;
     }
 
+/** 从历史对话里回溯“别人同时用水时是否也这样”的答案；最新一轮若正是该追问则用本轮问题分类。 */
     private String getWaterUseAnswer(String question, List<DiagnosisSession> history) {
         String answer = null;
         if (history != null) {
@@ -283,10 +329,24 @@ public class DiagnosisQuestionPlanner {
         return answer;
     }
 
+/** 文本是否包含指定追问原文。 */
     private boolean containsQuestion(String answer, String question) {
         return answer != null && answer.contains(question);
     }
 
+    /* ---------- 追问规划：一次只挑一个缺失槽位 ---------- */
+
+    /**
+     * 规划本轮要追问的下一个问题，并把追问状态写回 ctx。
+     *
+     * @param ctx     本轮上下文；副作用：设置 pendingQuestion、把槽位记入 askedSlots、
+     *                clarificationCount+1（走 setPendingQuestion 时）
+     * @param matches 本轮知识命中，用于识别"停电/路由器红灯/热水忽冷忽热"这类有专用追问链的场景
+     * @return 追问文案；不需要问或已达上限时返回 null 并清空 pendingQuestion
+     * 短路顺序：紧急/已试过/已建议报修或模式为报修、知识咨询 → 不问；
+     * 达到 MAX_CLARIFICATION_QUESTIONS → 不问；专用追问链（停电、红灯、水温）→ 按其内部顺序问；
+     * 否则按 prioritySlots 的优先级找第一个"既没收过槽也没问过"的槽位。
+     */
     public String planNextQuestion(DiagnosisContext ctx, List<DiagnosisResult.Match> matches) {
         if (ctx == null) return null;
         if (ctx.isEmergency() || ctx.isTriedBefore() || ctx.isRepairRecommended()) return null;
@@ -382,6 +442,7 @@ public class DiagnosisQuestionPlanner {
         return normalizeEquipmentType(detectEquipment(text.toLowerCase()));
     }
 
+/** 设备名归一化：把电热/燃热/太阳能/空气能等热水器细分统一归到“热水器”，空值返回 null。 */
     public String normalizeEquipmentType(String equipmentType) {
         if (equipmentType == null || equipmentType.isBlank()) {
             return null;
@@ -414,6 +475,11 @@ public class DiagnosisQuestionPlanner {
         return "already_tried".equals(slotForQuestion(question));
     }
 
+    /**
+     * 统一的"发起追问"出口：三步状态流转——记 pendingQuestion、把槽位标记为已问、追问计数+1。
+     * 集中在这里是为了保证 askedSlots 和 clarificationCount 永远同步更新，
+     * 避免某条追问路径漏记导致同一问题被原样再问一遍或无限追问。
+     */
     private String setPendingQuestion(DiagnosisContext ctx, String question) {
         ctx.setPendingQuestion(question);
         String slot = slotForQuestion(question);
@@ -424,6 +490,12 @@ public class DiagnosisQuestionPlanner {
         return question;
     }
 
+    /**
+     * 取该追问在 SLOT_RULES 里登记的建议选项（前端渲染成快捷按钮）。
+     *
+     * @param pendingQuestion 追问原文，必须与规则表里的文案逐字一致
+     * @return 选项列表；不认识的问题返回空表
+     */
     public List<String> suggestedAnswers(String pendingQuestion) {
         if (pendingQuestion == null) {
             return List.of();
@@ -435,6 +507,11 @@ public class DiagnosisQuestionPlanner {
                 .orElse(List.of());
     }
 
+    /**
+     * 带设备上下文的建议选项：症状追问在不同设备下选项差异很大
+     * （热水器问"不出热水/忽冷忽热"，路由器问"全都连不上/只有一台"），
+     * 没有匹配到设备或不是症状追问时回退到规则表默认选项。
+     */
     public List<String> suggestedAnswers(String pendingQuestion, DiagnosisContext ctx,
                                          List<DiagnosisResult.Match> matches) {
         if (pendingQuestion != null && pendingQuestion.equals(
@@ -453,6 +530,12 @@ public class DiagnosisQuestionPlanner {
         return suggestedAnswers(pendingQuestion);
     }
 
+    /**
+     * 停电场景专用追问链，按"范围 → 覆盖面 → 安全征兆"的顺序推进。
+     * 为什么这么排：先问停电范围才能决定后面还值不值得问——
+     * 整栋楼/同层都停电属于外部原因，学生自己处理不了，直接停问；
+     * 只有"仅本寝室"或"范围不明"才继续问是否全屋没电、有没有焦味冒烟（安全征兆优先级最高）。
+     */
     private String planPowerOutageQuestions(DiagnosisContext ctx) {
         Map<String, String> slots = ctx.getCollectedSlots();
         if (!slots.containsKey("outage_scope")) {
@@ -470,6 +553,7 @@ public class DiagnosisQuestionPlanner {
         return null;
     }
 
+/** 是否停电类问题：设备已识别为供电，或 Top1 命中标题/问题的证据含停电/跳闸/空开等关键词。 */
     private boolean isPowerOutageIssue(DiagnosisContext ctx, List<DiagnosisResult.Match> matches) {
         if ("供电".equals(ctx.getEquipmentType())) {
             return true;
@@ -480,6 +564,12 @@ public class DiagnosisQuestionPlanner {
         return containsAny(evidence, "寝室停电", "宿舍停电", "断电", "停电故障", "跳闸", "电闸", "空开");
     }
 
+    /* ---------- 回答分类：把口语答案归一化成槽位值（unknown/yes/no/room…） ---------- */
+
+    /**
+     * 槽位值分发器：按槽位名路由到对应分类器。
+     * 返回 null 表示"这句没给出可用信息"，由调用方决定存自由描述还是存占位值（answered/mentioned）。
+     */
     private String classifyAnswer(String slot, String answer) {
         String normalized = normalize(answer);
         return switch (slot) {
@@ -502,6 +592,7 @@ public class DiagnosisQuestionPlanner {
         };
     }
 
+/** 通电状态分类：明确没反应/没电/停电记 no，有电/有反应/灯亮记 yes，不确定记 unknown。 */
     private String classifyPower(String answer) {
         if (containsAny(answer, "不确定", "不知道", "不清楚")) return "unknown";
         if (containsAny(answer, "没有反应", "没反应", "没电", "不亮", "都用不了", "都不能用",
@@ -510,6 +601,7 @@ public class DiagnosisQuestionPlanner {
         return null;
     }
 
+/** 是否已尝试过处理：含“还没/没试过…”记 not_tried，含“试过/重启/检查…”记 tried，否则 null。 */
     private String classifyTried(String answer) {
         if (containsAny(answer, "还没", "没有尝试", "没尝试", "未尝试", "没试过", "尚未",
                 "没处理过", "什么都没做", "没做过", "没有操作", "没操作")) {
@@ -522,6 +614,11 @@ public class DiagnosisQuestionPlanner {
         return null;
     }
 
+    /**
+     * 安全征兆分类。难点在否定式："没闻到焦味/没看到火花"必须判成 no，
+     * 但"没有烟，但是有焦味"里带转折词，否定不成立，仍要判 yes（有异常）。
+     * 所以顺序是：先记否定词与转折词，再让高危词表优先，最后才看否定是否生效。
+     */
     private String classifySafety(String answer) {
         if (containsAny(answer, "不确定", "不知道", "不清楚")) return "unknown";
         boolean negated = containsAny(answer, "没有焦味", "没闻到", "没有闻到", "没有烟", "没烟",
@@ -538,6 +635,7 @@ public class DiagnosisQuestionPlanner {
         return null;
     }
 
+/** 停电范围分类：整栋 building / 同层 floor / 仅本寝室 room / 不确定 unknown。 */
     private String classifyOutageScope(String answer) {
         if (containsAny(answer, "不确定", "不知道", "不清楚")) return "unknown";
         if (containsAny(answer, "整栋", "整幢", "全楼", "整栋楼", "所有寝室")) {
@@ -550,6 +648,7 @@ public class DiagnosisQuestionPlanner {
         return null;
     }
 
+/** 寝室停电覆盖面分类：部分电器 partial / 全部电器 all / 不确定 unknown。 */
     private String classifyOutageCoverage(String answer) {
         if (containsAny(answer, "不确定", "不知道", "不清楚")) return "unknown";
         if (containsAny(answer, "部分", "有些设备", "只有几个", "个别设备")) return "partial";
@@ -558,6 +657,7 @@ public class DiagnosisQuestionPlanner {
         return null;
     }
 
+/** 通用是/否分类（按给定否定/肯定短语表 + 否定词 + 短确认词兜底），不确定记 unknown。 */
     private String classifyYesNo(String answer, List<String> noPhrases, List<String> yesPhrases) {
         if (containsAny(answer, "不确定", "不知道", "不清楚")) return "unknown";
         if (noPhrases.stream().anyMatch(answer::contains)) return "no";
@@ -573,6 +673,11 @@ public class DiagnosisQuestionPlanner {
                 "有", "有的", "会", "确实", "算是", "应该是").contains(normalized);
     }
 
+    /**
+     * 什么算"可直接当症状描述的自由文本"：长度≤300、不是问句、
+     * 不是"其他，请直接描述"这类占位选项、也没有被识别成"试过某处理"。
+     * 满足才把学生原话整句存进 symptom_detail，避免把追问或选项误当现象。
+     */
     private boolean isFreeDescription(String answer) {
         String normalized = normalize(answer);
         return !normalized.isBlank() && normalized.length() <= 300
@@ -590,16 +695,19 @@ public class DiagnosisQuestionPlanner {
         return other && containsAny(normalized, "直接描述", "描述", "补充", "处理");
     }
 
+/** 自由回答是否仍与停电话题相关（含寝室/停电/电器/楼道等词），用于把模糊回答收回停电槽位。 */
     private boolean isOutageRelatedAnswer(String answer) {
         return containsAny(normalize(answer), "寝室", "宿舍", "停电", "断电", "电器", "插座",
                 "楼道", "楼层", "整栋", "照明", "用不了", "没电");
     }
 
+/** 是否为停电场景专用槽位。 */
     private boolean isOutageSlot(String slot) {
         return "outage_scope".equals(slot) || "outage_coverage".equals(slot)
                 || "outage_safety_sign".equals(slot);
     }
 
+/** 按追问原文反查槽位名（需与 SLOT_RULES 文案逐字一致），找不到返回 null。 */
     private String slotForQuestion(String question) {
         if (question == null) return null;
         return SLOT_RULES.stream()
@@ -609,14 +717,17 @@ public class DiagnosisQuestionPlanner {
                 .orElse(null);
     }
 
+/** 文本是否包含任一给定短语。 */
     private boolean containsAny(String text, String... phrases) {
         return Arrays.stream(phrases).anyMatch(text::contains);
     }
 
+/** 文本归一化：null 转空串、转小写并去掉全部空白字符。 */
     private String normalize(String text) {
         return text == null ? "" : text.toLowerCase().replaceAll("\\s+", "");
     }
 
+/** 是否热水器水温异常（忽冷忽热/水温）问题：Top3 证据含水温类词，且设备/证据指向热水器。 */
     private boolean isHotWaterTemperatureIssue(DiagnosisContext ctx, List<DiagnosisResult.Match> matches) {
         if (matches == null || matches.isEmpty()) {
             return false;
@@ -634,6 +745,7 @@ public class DiagnosisQuestionPlanner {
                 || evidenceTexts.stream().anyMatch(evidence -> evidence.contains("热水器"));
     }
 
+/** 是否路由器红灯问题：设备为路由器，且槽位已标记红灯或 Top3 证据含红灯类词。 */
     private boolean isRouterRedLightIssue(DiagnosisContext ctx, List<DiagnosisResult.Match> matches) {
         if (!"路由器".equals(normalizeEquipmentType(ctx.getEquipmentType()))) {
             return false;
@@ -647,6 +759,9 @@ public class DiagnosisQuestionPlanner {
                 .anyMatch(evidence -> containsAny(evidence, "红灯", "红色灯", "亮红", "闪红"));
     }
 
+    /* ---------- 文本工具与设备识别 ---------- */
+
+/** 收集本轮问题 + 历史会话所有问题文本，供设备推断使用。 */
     private String collectText(String question, List<DiagnosisSession> history) {
         StringBuilder sb = new StringBuilder();
         if (question != null) sb.append(question).append(' ');
@@ -658,6 +773,7 @@ public class DiagnosisQuestionPlanner {
         return sb.toString();
     }
 
+/** 轻量设备识别（按关键词表首个命中返回设备名）；提到“红灯”时跳过“灯”字避免误判为灯具。 */
     private String detectEquipment(String text) {
         Map<String, List<String>> map = new LinkedHashMap<>();
         map.put("空调", List.of("空调"));
@@ -676,6 +792,7 @@ public class DiagnosisQuestionPlanner {
             for (String kw : e.getValue()) {
                 if ("灯".equals(kw)
                         && containsAny(text, "红灯", "红色灯", "亮红", "闪红")) {
+                    // 提到"红灯"时不把"灯"判成灯具：红灯通常是路由器指示灯，交给路由器分支
                     continue;
                 }
                 if (text.contains(kw)) return e.getKey();
@@ -684,6 +801,10 @@ public class DiagnosisQuestionPlanner {
         return null;
     }
 
+    /**
+     * 一条槽位规则。question 必须与历史记录里落库的问题文本逐字一致，
+     * wasAskedInLatestAnswer / slotForQuestion 都靠字符串精确匹配来反查槽位，改动文案会断开关联。
+     */
     private record SlotRule(String slot, String question, List<String> keywords,
                             List<String> suggestedAnswers) {}
 }

@@ -84,6 +84,7 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
         return thread;
     });
 
+/** 应用关闭时立即终止索引线程池；未完成任务由 heartbeat 超时 + 恢复任务补偿。 */
     @PreDestroy
     void shutdown() {
         executor.shutdownNow();
@@ -91,16 +92,19 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
 
     // -------------------------------------------------------------- 提交入口
 
+/** 提交普通索引任务（仅 INDEXING 文档，或可重试的终态任务）。 */
     @Override
     public KbIngestionTask submitIndex(Long documentId) {
         return submit(documentId, false);
     }
 
+/** 提交重建索引任务（仅当前已发布版本允许）。 */
     @Override
     public KbIngestionTask submitReindex(Long documentId) {
         return submit(documentId, true);
     }
 
+/** 手动重试索引：把 INDEX_FAILED 文档拨回 INDEXING（或保留 INDEXING），重置失败任务计数后重新提交。 */
     @Override
     public KbIngestionTask retryIndex(Long documentId) {
         KbDocument document = documentRepository.findById(documentId)
@@ -131,6 +135,7 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
         return submitIndex(documentId);
     }
 
+/** 索引任务统一提交入口：校验文档状态、按幂等键建/复用任务，必要时把终态任务重置为 WAITING 并丢进后台执行器。 */
     private KbIngestionTask submit(Long documentId, boolean reindex) {
         if (documentId == null) {
             return null;
@@ -208,6 +213,7 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
         return task;
     }
 
+/** 调度/恢复用：按已有 taskId + workerId 在后台恢复 PROCESSING 任务，不重新抢占。 */
     @Override
     public void submitRecoveredTask(Long taskId, String workerId) {
         if (taskId == null || workerId == null) {
@@ -218,6 +224,7 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
 
     // -------------------------------------------------------------- 同步/异步执行
 
+/** 同步索引入口：校验文档状态 → 建/复用任务 → claimWaiting 抢占 → 执行任务并返回是否发布成功。 */
     @Override
     public boolean indexDocument(Long documentId) {
         KbDocument document = documentRepository.findById(documentId).orElse(null);
@@ -250,6 +257,7 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
         return executeTask(task, workerId, document, versionChunks, approved);
     }
 
+/** 后台执行器运行任务：重新读库确认 WAITING 并抢占，文档不存在或被抢先时直接返回/记失败。 */
     private void runTaskById(Long taskId) {
         KbIngestionTask task = taskRepository.findById(taskId).orElse(null);
         if (task == null) {
@@ -274,6 +282,7 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
         executeTask(task, workerId, document, versionChunks, approvedChunks(versionChunks));
     }
 
+/** 恢复执行 PROCESSING 任务：校验任务仍为 PROCESSING 且 workerId 归属当前执行者后继续执行。 */
     private void executeRecoveredTask(Long taskId, String workerId) {
         KbIngestionTask task = taskRepository.findById(taskId).orElse(null);
         if (task == null || !STATUS_PROCESSING.equals(upper(task.getTaskStatus()))) {
@@ -293,6 +302,7 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
         executeTask(task, workerId, document, versionChunks, approvedChunks(versionChunks));
     }
 
+/** 按幂等键找任务，没有则创建；并发唯一键冲突时回读已创建的任务。 */
     private KbIngestionTask findOrCreateTask(KbDocument document, String key, int totalChunks) {
         Optional<KbIngestionTask> existing = taskRepository.findByIdempotencyKey(key);
         if (existing.isPresent()) {
@@ -306,6 +316,10 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
         }
     }
 
+/**
+     * 核心索引执行：判定索引/重建模式，写入向量与 BM25 状态，校验全部 READY/SKIPPED 后调发布事务；
+     * 任一步失败写失败状态和原因，权限/心跳丢失则放弃写入避免覆盖接管者。
+     */
     private boolean executeTask(KbIngestionTask task, String workerId, KbDocument document,
                                 List<KbDocumentChunk> versionChunks, List<KbDocumentChunk> approved) {
         String status = upper(document.getDocumentStatus());
@@ -510,6 +524,7 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
         return allOk;
     }
 
+/** 批量向量化：优先详细结果接口拿逐条失败原因；旧实现只有 embedBatch 时把结果包装成 ItemResult 列表。 */
     private BatchResult embedBatchForIndex(List<String> texts) {
         BatchResult detailed = embeddingService.embedBatchDetailed(texts);
         if (detailed != null) {
@@ -558,6 +573,7 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
         return false;
     }
 
+/** 分块是否已 READY 且无需重嵌：模型版本、内容 hash、向量 ID 都与当前目标一致。 */
     private boolean isChunkReadyAndFresh(KbDocumentChunk chunk, String targetModelVersion) {
         if (!STATUS_READY.equals(upper(chunk.getVectorIndexStatus()))) {
             return false;
@@ -573,6 +589,7 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
         return chunk.getVectorId() != null && expectedId.equals(chunk.getVectorId());
     }
 
+/** 文档目标模型版本：优先文档上记录的模型版本，否则用当前 EmbeddingService 模型名。 */
     private String targetModelVersion(KbDocument document) {
         if (document.getModelVersion() != null && !document.getModelVersion().isBlank()) {
             return document.getModelVersion();
@@ -580,12 +597,14 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
         return embeddingService.modelName();
     }
 
+/** 分块向量 ID 规则：kbdoc:{chunkId}:{modelVersion}，换模型版本时天然生成新 ID 便于清理旧向量。 */
     private String expectedVectorId(KbDocumentChunk chunk, String modelVersion) {
         return "kbdoc:" + chunk.getId() + ":" + modelVersion;
     }
 
     // -------------------------------------------------------------- 清理与辅助
 
+/** 重建/下线时清理文档旧向量：幂等入队清理任务并立即尝试执行，失败留给补偿任务重试。 */
     @Override
     public void removeDocumentVectors(Long documentId) {
         if (documentId == null || !chunkVectorStoreClient.enabled()) {
@@ -600,6 +619,7 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
         }
     }
 
+/** 发布成功后把内存任务对象置为 SUCCESS，回填总/已处理分块与完成时间。 */
     private void markTaskSuccess(KbIngestionTask task, int approvedCount) {
         task.setTaskStatus(STATUS_SUCCESS);
         task.setStage("VECTOR_INDEX");
@@ -623,6 +643,7 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
         document.setLockVersion(document.getLockVersion() == null ? 1 : document.getLockVersion() + 1);
     }
 
+/** 组装写入 Chroma 的分块 metadata（chunkId/documentId/版本/文档名/页码/章节），供回查与溯源。 */
     private Map<String, Object> metadataOf(KbDocument document, KbDocumentChunk chunk) {
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("chunkId", chunk.getId());
@@ -639,6 +660,7 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
         return metadata;
     }
 
+/** 分块正文取值：优先人工编辑稿，空则回退原始分块内容。 */
     private String contentOf(KbDocumentChunk chunk) {
         String edited = chunk.getEditedContent();
         return edited != null && !edited.isBlank() ? edited : chunk.getChunkContent();
@@ -657,6 +679,7 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
         return sb.toString();
     }
 
+/** 加载文档当前版本的 ASC 顺序分块（版本缺省按 1）。 */
     private List<KbDocumentChunk> loadVersionChunks(KbDocument document) {
         int version = document.getVersion() == null ? 1 : document.getVersion();
         List<KbDocumentChunk> chunks = chunkRepository
@@ -664,6 +687,7 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
         return chunks == null ? List.of() : chunks;
     }
 
+/** 过滤出可索引分块：ACTIVE 且审核状态 APPROVED。 */
     private List<KbDocumentChunk> approvedChunks(List<KbDocumentChunk> versionChunks) {
         return versionChunks.stream()
                 .filter(chunk -> CHUNK_ACTIVE.equals(upper(chunk.getChunkStatus()))
@@ -671,11 +695,13 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
                 .toList();
     }
 
+/** 状态是否已就绪或无需该通道（READY/SKIPPED 视为通过，其余视为未就绪）。 */
     private boolean readyOrSkipped(String status) {
         String normalized = upper(status);
         return STATUS_READY.equals(normalized) || STATUS_SKIPPED.equals(normalized);
     }
 
+/** 条件更新任务 heartbeat/阶段/进度，返回是否仍持有 workerId 所有权（0 行表示被接管）。 */
     private boolean touchHeartbeat(KbIngestionTask task, String workerId, String stage,
                                    int progress, int processed) {
         LocalDateTime now = LocalDateTime.now();
@@ -691,6 +717,7 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
         return true;
     }
 
+/** 任务失败收尾：条件写 FAILED 原因/阶段/进度，并把仍处 INDEXING 的文档置为 INDEX_FAILED。 */
     private void finishFailure(KbIngestionTask task, String workerId, String reason,
                                String stage, int progress) {
         String safeReason = IngestionTaskKeys.truncate(reason, 2000);
@@ -714,6 +741,7 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
                 task.getDocumentId(), task.getId(), rows == 1, safeReason);
     }
 
+/** 汇总前几条失败分块的错误原因（最多 3 条）作为任务错误信息，没有则用兜底文案。 */
     private String failureReason(List<KbDocumentChunk> approved, String fallback) {
         List<String> errors = new ArrayList<>();
         for (KbDocumentChunk chunk : approved) {
@@ -732,6 +760,7 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
         return "索引未全部就绪: " + String.join("; ", errors);
     }
 
+/** 新建 WAITING 索引任务（进度 20，最多重试 3 次），受 idempotencyKey 唯一约束。 */
     private KbIngestionTask newTask(Long documentId, String idempotencyKey, int totalChunks) {
         KbIngestionTask task = new KbIngestionTask();
         task.setDocumentId(documentId);
@@ -746,6 +775,7 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
         return task;
     }
 
+/** 生成唯一 workerId：任务前缀 + 主机名 + UUID，用于抢占/心跳归属校验。 */
     private String newWorkerId(String prefix) {
         String host = System.getenv("HOSTNAME");
         if (host == null || host.isBlank()) {
@@ -754,14 +784,17 @@ public class DocumentIndexServiceImpl implements DocumentIndexService {
         return "kb-" + prefix + ":" + host + ":" + UUID.randomUUID();
     }
 
+/** 任务最大重试次数，未设置时默认 3。 */
     private int maxRetry(KbIngestionTask task) {
         return task.getMaxRetry() == null ? 3 : task.getMaxRetry();
     }
 
+/** null 安全转大写。 */
     private String upper(String value) {
         return value == null ? "" : value.toUpperCase(Locale.ROOT);
     }
 
+/** 心跳/所有权丢失异常：执行器捕获后放弃继续写状态，避免覆盖接管者的结果。 */
     private static final class OwnershipLostException extends RuntimeException {
     }
 }

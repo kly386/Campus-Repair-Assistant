@@ -34,10 +34,12 @@ public class ChromaVectorStoreClient implements VectorStoreClient {
     private volatile Integer collectionDimension;
     private volatile String lastError;
 
+/** 是否启用知识库向量通道（CHROMA_ENABLED 配置）。 */
     public boolean enabled() {
         return properties.isEnabled();
     }
 
+/** 探活 Chroma /api/v1/heartbeat，异常统一返回 false。 */
     public boolean healthy() {
         if (!enabled()) return false;
         try {
@@ -55,6 +57,7 @@ public class ChromaVectorStoreClient implements VectorStoreClient {
         }
     }
 
+/** 确保知识库集合存在且配置正确（cosine、维度一致），失败标记不可用并返回 false。 */
     public boolean ensureCollection() {
         if (!enabled()) return false;
         RestTemplate rt = restTemplate();
@@ -76,6 +79,7 @@ public class ChromaVectorStoreClient implements VectorStoreClient {
         }
     }
 
+/** 创建知识库集合（cosine）；404/InvalidCollection 时建，409 冲突回查，失败标不可用。 */
     private boolean createCollection(RestTemplate rt, String collectionUrl) {
         Map<String, Object> body = Map.of(
                 "name", properties.getCollection(),
@@ -98,12 +102,14 @@ public class ChromaVectorStoreClient implements VectorStoreClient {
         }
     }
 
+/** 集合 metadata 是否声明 hnsw:space=cosine（距离语义与相似度换算依赖它）。 */
     private boolean isCosineCollection(Map<String, Object> collection) {
         Object metadataObject = collection == null ? null : collection.get("metadata");
         if (!(metadataObject instanceof Map<?, ?> metadata)) return false;
         return "cosine".equalsIgnoreCase(String.valueOf(metadata.get("hnsw:space")));
     }
 
+/** 校验集合 id/cosine/维度后缓存 collectionReady，不满足时标记不可用并记录 lastError。 */
     private boolean setCollectionReady(Map<String, Object> collection) {
         Object id = collection == null ? null : collection.get("id");
         collectionId = id == null ? null : String.valueOf(id);
@@ -140,6 +146,7 @@ public class ChromaVectorStoreClient implements VectorStoreClient {
         return true;
     }
 
+/** 统一不可用处理：清空集合缓存、记录 lastError 并返回 false。 */
     private boolean unavailable(String message) {
         collectionReady = false;
         collectionId = null;
@@ -149,6 +156,7 @@ public class ChromaVectorStoreClient implements VectorStoreClient {
         return false;
     }
 
+/** 校验向量维度与配置/集合维度一致，不一致时记录 lastError 返回 false。 */
     private boolean validEmbeddingDimension(int actualDimension) {
         int expectedDimension = properties.getDimension();
         if (expectedDimension > 0 && actualDimension != expectedDimension) {
@@ -165,6 +173,7 @@ public class ChromaVectorStoreClient implements VectorStoreClient {
         return true;
     }
 
+/** 返回 Chroma 配置与就绪状态快照（管理端 RAG 状态展示用）。 */
     public Map<String, Object> describe() {
         Map<String, Object> info = new java.util.LinkedHashMap<>();
         info.put("enabled", enabled());
@@ -274,12 +283,14 @@ public class ChromaVectorStoreClient implements VectorStoreClient {
         }
     }
 
+/** float[] 转 List<Float> 供 JSON 请求体使用。 */
     private java.util.List<Float> toList(float[] arr) {
         java.util.List<Float> list = new java.util.ArrayList<>(arr.length);
         for (float v : arr) list.add(v);
         return list;
     }
 
+/** 按配置超时构建 RestTemplate。 */
     private RestTemplate restTemplate() {
         return restTemplateBuilder
                 .setConnectTimeout(Duration.ofMillis(properties.getTimeoutMs()))
@@ -287,16 +298,19 @@ public class ChromaVectorStoreClient implements VectorStoreClient {
                 .build();
     }
 
+/** 配置地址去掉末尾斜杠。 */
     private String baseUrl() {
         String base = properties.getBaseUrl();
         return base.endsWith("/") ? base.substring(0, base.length() - 1) : base;
     }
 
+/** 按 URL 编码后的集合名拼接集合路由。 */
     private String collectionUrl() {
         String collection = UriUtils.encodePathSegment(properties.getCollection(), StandardCharsets.UTF_8);
         return baseUrl() + "/api/v1/collections/" + collection;
     }
 
+/** 按集合 UUID 拼资源路由，集合未就绪抛错。 */
     private String collectionResourceUrl() {
         if (!collectionReady || collectionId == null) {
             throw new IllegalStateException("Chroma collection is not ready");
@@ -304,6 +318,7 @@ public class ChromaVectorStoreClient implements VectorStoreClient {
         return baseUrl() + "/api/v1/collections/" + collectionId;
     }
 
+/** 解析 Chroma 查询响应：ids -> knowledgeId，distance -> score=1-distance 并夹到 [-1,1]。 */
     @SuppressWarnings("unchecked")
     private List<VectorStoreClient.QueryHit> parseHits(Map<String, Object> resp) {
         if (resp == null) return java.util.List.of();
@@ -326,6 +341,7 @@ public class ChromaVectorStoreClient implements VectorStoreClient {
         return out;
     }
 
+/** 解析向量 ID（去掉 kb: 前缀）为知识库主键，非法返回 null。 */
     private Long parseKnowledgeId(String idStr) {
         if (idStr == null) return null;
         String s = idStr.trim();

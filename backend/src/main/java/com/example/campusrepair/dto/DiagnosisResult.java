@@ -7,6 +7,11 @@ import java.util.List;
 /**
  * 自助诊断问答结果
  *
+ * 链路位置：KnowledgeService.ask 完成检索后填初值（answer / matches / searchMode），
+ * DiagnosisEngine 再补充诊断扩展字段（diagnosisMode / pendingQuestion / evidence 等），
+ * 最终既作为 SSE meta/done 事件的字段来源，也序列化进 AI 会话的 structuredData
+ * 供下一轮恢复追问状态；文档分块命中时 Match.id 为 null，须用 sourceType+chunkId 追踪来源。
+ *
  * @Description 一次 RAG 提问的返回：命中的知识条目（按相似度/相关性排序）、
  *              组织好的答案文本、会话 ID，以及报修接力需要的类别与紧急等级。
  *              similarity 为空表示本次走的是 LIKE 降级检索。

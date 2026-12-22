@@ -9,6 +9,10 @@ package com.example.campusrepair.service;
  * @Author 闵娟
  * @Date 2026-11-23
  * @Version 1.0
+ *
+ * <p>处于链路 DiagnosisEngine（诊断编排）→ 本接口 → 具体传输层：
+ *              HTTP 侧由 KnowledgeStreamServiceImpl 创建 SseEventSink（SSE），
+ *              WebSocket 侧由 DiagnosisWebSocketHandler 创建 WebSocketEventSink。
  */
 public interface DiagnosisEventSink {
 

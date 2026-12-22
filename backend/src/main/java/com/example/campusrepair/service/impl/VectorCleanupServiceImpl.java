@@ -48,6 +48,7 @@ public class VectorCleanupServiceImpl implements VectorCleanupService {
     private final KbIngestionTaskProperties properties;
     private final VectorCleanupTxService cleanupTxService;
 
+/** 文档下线/删除时入队清理：幂等键 cleanup:doc:{id}:offline，已存在则刷新 payload；终态任务重置回 WAITING。 */
     @Override
     @Transactional
     public KbVectorCleanupTask enqueueOfflineCleanup(Long documentId) {
@@ -87,6 +88,7 @@ public class VectorCleanupServiceImpl implements VectorCleanupService {
         }
     }
 
+/** 旧版本文档向量清理入队：按 idempotencyKey 幂等；未启用向量通道或没有有效 ID 时返回 null。 */
     @Override
     @Transactional
     public KbVectorCleanupTask enqueueStaleCleanup(Long documentId, String idempotencyKey,
@@ -119,6 +121,7 @@ public class VectorCleanupServiceImpl implements VectorCleanupService {
         }
     }
 
+/** 尝试执行单个清理任务：claimWaiting 抢占成功后才真正删除，抢不到说明已被其他执行者处理。 */
     @Override
     public boolean processTask(Long taskId) {
         if (taskId == null) {
@@ -136,6 +139,7 @@ public class VectorCleanupServiceImpl implements VectorCleanupService {
         return executeClaimed(task, workerId);
     }
 
+/** 立即处理某文档下所有 WAITING 清理任务，返回成功条数（失败保留由调度重试）。 */
     @Override
     public int processPendingForDocument(Long documentId) {
         if (documentId == null) {
@@ -158,6 +162,7 @@ public class VectorCleanupServiceImpl implements VectorCleanupService {
         return processed;
     }
 
+/** 永久删除文档全部向量（物理删除文档时调用）：集合不可用或删除失败直接抛异常，阻止删库留下孤儿向量。 */
     @Override
     public void purgeDocumentVectors(KbDocument document) {
         if (document == null || document.getId() == null || !chunkVectorStoreClient.enabled()) {
@@ -175,6 +180,7 @@ public class VectorCleanupServiceImpl implements VectorCleanupService {
         }
     }
 
+/** 定时补偿入口：捞取到期的 WAITING 或 heartbeat 超时的 PROCESSING 任务，逐个抢占执行并返回处理数。 */
     @Override
     public int processRetryableTasks(int limit) {
         int bounded = Math.max(1, limit);
@@ -223,6 +229,7 @@ public class VectorCleanupServiceImpl implements VectorCleanupService {
 
     // -------------------------------------------------------------- 内部实现
 
+/** 执行已抢占的清理任务：调 Chroma deleteIds，成功写 SUCCESS，失败写 FAILED 原因等待重试；通道未启用视为完成。 */
     private boolean executeClaimed(KbVectorCleanupTask task, String workerId) {
         Set<String> ids = parseIds(task.getPayload());
         try {
@@ -251,6 +258,7 @@ public class VectorCleanupServiceImpl implements VectorCleanupService {
         }
     }
 
+/** 调事务服务回写 SUCCESS 状态，成功记日志并返回是否更新成功。 */
     private boolean completeSuccess(KbVectorCleanupTask task, String workerId, Set<String> ids) {
         boolean ok = cleanupTxService.completeSuccess(task.getId(), task.getDocumentId(), workerId, ids);
         if (ok) {
@@ -260,12 +268,14 @@ public class VectorCleanupServiceImpl implements VectorCleanupService {
         return ok;
     }
 
+/** 调事务服务记录失败原因（重试计数/下次重试时间），并记 warn 日志。 */
     private void recordFailure(KbVectorCleanupTask task, String workerId, String reason) {
         cleanupTxService.recordFailure(task.getId(), workerId, reason);
         log.warn("向量清理失败，等待重试 taskId={} documentId={} reason={}",
                 task.getId(), task.getDocumentId(), reason);
     }
 
+/** 收集文档所有分块关联的向量 ID：已落库 vectorId + 按分块/文档模型版本推导的 kbdoc:{id}:{model}。 */
     private Set<String> collectOfflineVectorIds(KbDocument document) {
         Set<String> ids = new LinkedHashSet<>();
         List<KbDocumentChunk> chunks = chunkRepository.findByDocumentIdOrderByChunkIndexAsc(document.getId());
@@ -290,6 +300,7 @@ public class VectorCleanupServiceImpl implements VectorCleanupService {
         return ids;
     }
 
+/** 构造 WAITING 清理任务：默认最多重试 5 次，nextRetryAt 截断到秒避免 DATETIME(0) 四舍五入。 */
     private KbVectorCleanupTask newTask(Long documentId, String type, String key, String payload) {
         KbVectorCleanupTask task = new KbVectorCleanupTask();
         task.setDocumentId(documentId);
@@ -304,6 +315,7 @@ public class VectorCleanupServiceImpl implements VectorCleanupService {
         return task;
     }
 
+/** 向量 ID 集合用换行拼成 payload（空集合返回 null）。 */
     private String joinIds(Collection<String> ids) {
         if (ids == null || ids.isEmpty()) {
             return null;
@@ -311,6 +323,7 @@ public class VectorCleanupServiceImpl implements VectorCleanupService {
         return String.join("\n", ids);
     }
 
+/** 把 payload 按行拆回去重 ID 集合。 */
     private Set<String> parseIds(String payload) {
         Set<String> ids = new LinkedHashSet<>();
         if (payload == null || payload.isBlank()) {
@@ -325,6 +338,7 @@ public class VectorCleanupServiceImpl implements VectorCleanupService {
         return ids;
     }
 
+/** 生成清理任务 workerId：kb-cleanup:主机名:UUID。 */
     private String newWorkerId() {
         String host = System.getenv("HOSTNAME");
         if (host == null || host.isBlank()) {
@@ -333,6 +347,7 @@ public class VectorCleanupServiceImpl implements VectorCleanupService {
         return "kb-cleanup:" + host + ":" + UUID.randomUUID();
     }
 
+/** null 安全转大写。 */
     private String upper(String value) {
         return value == null ? "" : value.toUpperCase(Locale.ROOT);
     }

@@ -10,6 +10,7 @@ import java.util.List;
  *
  * @Description 不直接暴露 JPA Entity。包含结构化维修知识、步骤、审核与索引状态。
  *              学生端详情如需隐藏专业步骤，应由服务层按权限过滤后再返回。
+ *              对应接口：GET /api/knowledge/admin/{id}（管理端）。
  * @Author 闵娟
  * @Date 2026-12-01
  * @Version 1.0

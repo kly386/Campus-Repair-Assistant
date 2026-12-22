@@ -5,17 +5,19 @@ import lombok.Data;
 import java.time.LocalDateTime;
 
 /**
- * Knowledge base entity (RAG source).
+ * 知识库条目实体（RAG 检索源）。
  *
- * <p>Stores manual and order-derived knowledge entries. V2 adds structured diagnosis
- * fields (equipment/fault/symptom/synonyms/causes/safety/self-check/report condition).
- * Step content is stored in knowledge_step table. Embedding column is legacy/compat only.
+ * <p>同时存放人工录入（MANUAL）与工单回流（ORDER）两类知识条目；V2 起补充
+ * 结构化诊断字段（设备 / 故障 / 症状 / 同义词 / 原因 / 安全等级 / 自检 / 报修条件）。
+ * 排序步骤内容存于 knowledge_step 表，历史版本快照存于 knowledge_history 表；
+ * embedding 列仅为旧数据兼容保留，实际向量存放在 Chroma，检索时按 index_status 判断索引状态。
  */
 @Entity
 @Table(name = "knowledge_base")
 @Data
 public class KnowledgeBase {
 
+    /** 主键 ID（数据库自增） */
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -111,9 +113,11 @@ public class KnowledgeBase {
     @Column(name = "index_modified_at")
     private LocalDateTime indexModifiedAt;
 
+    /** 记录创建时间 */
     @Column(name = "gmt_create")
     private LocalDateTime gmtCreate;
 
+    /** 最后修改时间（编辑、审核、索引状态变化时更新） */
     @Column(name = "gmt_modified")
     private LocalDateTime gmtModified;
 }

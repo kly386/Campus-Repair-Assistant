@@ -15,6 +15,7 @@ public class DocumentPublishServiceImpl implements DocumentPublishService {
 
     private final DocumentPublishTxService txService;
 
+/** 发布指定版本：转调事务实现；所有权丢失/中止转 OWNERSHIP_LOST，其他异常转 FAILED 并保留原因，不向调用方抛出。 */
     @Override
     public PublishResult publishVersion(Long documentId, Long taskId, String workerId) {
         try {
@@ -29,6 +30,7 @@ public class DocumentPublishServiceImpl implements DocumentPublishService {
         }
     }
 
+/** 重建索引后的发布：与 publishVersion 相同的异常归一化策略，失败不影响调用方继续调度/重试。 */
     @Override
     public PublishResult publishReindex(Long documentId, Long taskId, String workerId) {
         try {

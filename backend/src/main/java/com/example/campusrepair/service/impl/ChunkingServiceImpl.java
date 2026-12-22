@@ -98,6 +98,15 @@ public class ChunkingServiceImpl implements ChunkingService {
     @Value("${app.kb.chunk.min-chars:30}")
     private int minChars = 30;
 
+    /**
+     * 清洗并分块（管道第 4 步的纯计算部分，不落库）。
+     * 流程：统计去重页眉页脚 → 识别并跳过封面/修订记录/目录页 → 按章节聚合为 Section →
+     * 逐块按类型（文本/代码/表格）切分为 ChunkDraft（含 content_hash、页码、章节标题、token 估算）。
+     * 若过滤导致结果为空但仍有未跳过内容，回退为仅去页眉页脚再切一次；目录/封面全过滤时保持为空。
+     *
+     * @param parsedDocument 解析结果（页/章节片段）
+     * @return 有序去重（按 content_hash）的分块草稿，可能为空列表
+     */
     @Override
     public List<ChunkDraft> chunk(ParsedDocument parsedDocument) {
         if (parsedDocument == null || parsedDocument.getSegments().isEmpty()) {
@@ -215,6 +224,15 @@ public class ChunkingServiceImpl implements ChunkingService {
 
     // ------------------------------------------------------------ 章节聚合
 
+    /**
+     * 章节聚合：把片段流切成若干 Section（同一章节路径下聚合文本/代码/表格块）。
+     * 结构化 blockType（DOCX 解析器已带章节路径）直接按块聚合；PDF/Tika 按行识别标题，
+     * 用标题栈维护层级路径；无标题的跨页内容按页断开，避免无关内容拼接。
+     *
+     * @param segments 原始片段（页眉页脚已去除）
+     * @param skippedPages 需跳过的封面/修订记录/目录页
+     * @return 保持文档顺序的章节列表
+     */
     private List<Section> buildSections(List<ParsedSegment> segments, Set<Integer> skippedPages) {
         List<Section> sections = new ArrayList<>();
         List<HeadingEntry> stack = new ArrayList<>();
@@ -567,6 +585,10 @@ public class ChunkingServiceImpl implements ChunkingService {
 
     // ------------------------------------------------------------ 分块输出
 
+    /**
+     * 把每个章节的块序列转为最终分块草稿：逐 Section 构建待切分序列，
+     * 再按 content_hash 去重输出（同一内容只保留首块，避免重复向量）。
+     */
     private List<ChunkDraft> emitSections(List<Section> sections) {
         List<ChunkDraft> drafts = new ArrayList<>();
         Set<String> seenHashes = new HashSet<>();
@@ -581,6 +603,12 @@ public class ChunkingServiceImpl implements ChunkingService {
         return drafts;
     }
 
+    /**
+     * 单个章节的分块策略：维护一个缓冲 ChunkBuffer 累积文本，
+     * 表格/代码单独按结构切分（表格保留表头、代码按方法边界不切开标识符）；
+     * 达到 targetChars 或将超 maxChars 时冲刷为一块；末尾过短的块并入前一块（mergeShortTail）。
+     * JDK 与 CGLIB 主题冲突的片段不落入同一块（topicsConflict）。
+     */
     private List<PendingChunk> buildPendingChunks(Section section) {
         List<PendingChunk> pending = new ArrayList<>();
         ChunkBuffer buffer = new ChunkBuffer();
@@ -598,6 +626,10 @@ public class ChunkingServiceImpl implements ChunkingService {
         return pending;
     }
 
+    /**
+     * 表格块入缓冲：整表不超上限可并入当前缓冲；超长时按行切分，
+     * 切开的每片重复带上表头行（splitTable），保证每片单独检索时仍有表头语境。
+     */
     private void appendTableBlock(List<PendingChunk> pending, ChunkBuffer buffer, Block block) {
         String tableText = trimBlankEdges(block.text);
         if (tableText.isEmpty()) {
@@ -621,6 +653,7 @@ public class ChunkingServiceImpl implements ChunkingService {
         }
     }
 
+    /** 代码块入缓冲：先按逻辑单元（方法/类体）切开，超限单元再按安全行边界拆分，不切标识符 */
     private void appendCodeBlock(List<PendingChunk> pending, ChunkBuffer buffer, Block block) {
         String code = trimBlankEdges(block.text);
         if (code.isEmpty()) {
@@ -648,6 +681,11 @@ public class ChunkingServiceImpl implements ChunkingService {
         }
     }
 
+    /**
+     * 文本块入缓冲：整块未超 targetChars 直接拼接；超长则先按句切分，
+     * 逐句追加并在冲刷时从上一块尾部按句边界回填 overlap（仅当主题兼容且总长不超上限）。
+     * 主题冲突（JDK/CGLIB）时不回填重叠，直接冲刷换块。
+     */
     private void appendTextBlock(List<PendingChunk> pending, ChunkBuffer buffer, Block block) {
         String text = trimBlankEdges(block.text);
         if (text.isEmpty()) {
@@ -726,6 +764,7 @@ public class ChunkingServiceImpl implements ChunkingService {
         buffer.reset();
     }
 
+    /** 末尾过短（<minChars）的非表格块并入前一块，避免碎片块；超长或主题不可合并时保持原样 */
     private void mergeShortTail(List<PendingChunk> pending) {
         if (pending.size() < 2) {
             return;
@@ -799,6 +838,11 @@ public class ChunkingServiceImpl implements ChunkingService {
         return mask;
     }
 
+    /**
+     * 代码按逻辑单元切分：无大括号时退化为按行；有类型声明（class/interface 等）时
+     * 以类体深度 1 为边界切出成员单元，否则以大括号归零为边界，尽量不拆散方法体。
+     * 逐行扫描用 scanCodeLine 跳过字符串与块注释，避免把注释里的花括号计入深度。
+     */
     private List<String> splitCodeUnits(String code) {
         String normalized = code.replace("\r\n", "\n").replace('\r', '\n');
         String[] lines = normalized.split("\n", -1);
@@ -1121,6 +1165,10 @@ public class ChunkingServiceImpl implements ChunkingService {
         return pieces.isEmpty() ? hardSplitText(cleaned) : pieces;
     }
 
+    /**
+     * 取上一块尾部作为重叠：从末尾向前找句末标点，截取长度不超过 overlapChars
+     * 且不小于 MIN_OVERLAP 的完整句子尾巴；找不到合适句边界则返回空（不硬截）。
+     */
     private String overlapTail(String chunk) {
         if (overlapChars < MIN_OVERLAP) {
             return "";
@@ -1180,6 +1228,10 @@ public class ChunkingServiceImpl implements ChunkingService {
         return pieces;
     }
 
+    /**
+     * 输出单个分块：清洗空白后计算 SHA-256，重复内容（同文档内 hash 已出现）直接丢弃，
+     * 避免向量库出现重复块；并填入页码、章节标题（截断 255 字符）与 token 估算。
+     */
     private void emit(List<ChunkDraft> drafts, Set<String> seenHashes, String content,
                       Integer pageNumber, String sectionTitle) {
         String cleaned = trimBlankEdges(content);

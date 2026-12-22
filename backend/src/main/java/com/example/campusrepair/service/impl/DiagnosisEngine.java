@@ -48,6 +48,12 @@ import java.util.concurrent.TimeUnit;
  *
  * 负责协调一次问答：检索、安全闸门、模式判断、单问题追问、流式生成和报修接力。
  * 模式、追问和安全判断分别交给对应组件，本类保留 SSE/WebSocket 共用的事件发送和中止。
+ * 一次完整链路（都在 run 方法内按阶段推进，见各分段注释）：装载历史与上一轮状态 →
+ * 图片理解与知识检索 → 话题切换判定与追问锚定 → 证据相关性门控 → 组装 DiagnosisContext →
+ * 安全闸门与模式判定 → 追问规划或固定文案或模型流式生成 → 回填 diagnosis_session、
+ * 持久化 structuredData → 推送 SSE 事件。
+ * 追问状态机跨轮次运行：collectedSlots / askedSlots / clarificationCount 每轮随 structuredData 落库，
+ * 下一轮读回恢复；生成失败降级为知识库安全文案，用户中止则把会话标记 aborted。
  */
 @Slf4j
 @Service
@@ -130,6 +136,7 @@ public class DiagnosisEngine {
     private final ConcurrentHashMap<Long, Semaphore> userSlots = new ConcurrentHashMap<>();
     private static final int MAX_CONCURRENT_PER_USER = 2;
 
+    /** 应用关闭时回收诊断线程池：先温和等待 3 秒，仍未结束则强制中断，避免残留线程阻塞停机。 */
     @PreDestroy
     public void shutdown() {
         executor.shutdown();
@@ -148,6 +155,13 @@ public class DiagnosisEngine {
         submit(userId, question, conversationId, null, sink);
     }
 
+    /**
+     * 提交一次诊断到后台线程执行（可带图片附件）。
+     *
+     * 副作用：注册 AbortHandle 供前端中止本轮生成；按用户维度限流（每人最多 2 个并发，
+     * 等 3 秒），拿不到配额直接推 error 事件并结束，不让请求悬挂。
+     * 任务内的任何异常都转成 error 事件并 complete，保证 SSE/WS 连接一定收尾。
+     */
     public void submit(Long userId, String question, String conversationId,
                        List<Long> attachmentIds, DiagnosisEventSink sink) {
         AbortHandle handle = abortRegistry.register(userId, conversationId);
@@ -187,11 +201,19 @@ public class DiagnosisEngine {
         });
     }
 
+    /** 不带附件的同步执行入口（测试/内部调用），委托给下方完整 run。 */
     public void run(Long userId, String question, String conversationId,
                     DiagnosisEventSink sink, AbortHandle abortHandle) {
         run(userId, question, conversationId, null, sink, abortHandle);
     }
 
+    /**
+     * 执行一次完整诊断（同步阻塞，由 submit 提交到线程池后调用）。
+     *
+     * 副作用：推 meta / delta / done（或 aborted / error）事件；回填 diagnosis_session 的
+     * answer、matchedKbId、similarity；把助手消息与 structuredData 落库到 AI 会话表。
+     * 用户中止时抛 AbortException 由本方法兜底：会话标记 aborted 并清空 answer。
+     */
     public void run(Long userId, String question, String conversationId,
                     List<Long> attachmentIds,
                     DiagnosisEventSink sink, AbortHandle abortHandle) {
@@ -206,6 +228,7 @@ public class DiagnosisEngine {
         boolean userMessagePersisted = false;
 
         try {
+            /* ---------- 阶段一：装载历史与上一轮状态，识别"这句是不是在回答我们的追问" ---------- */
             List<DiagnosisSession> history = loadHistory(userId, conversationId);
             Map<String, Object> previousAssistantState =
                     loadLatestAssistantState(userId, conversationId);
@@ -222,6 +245,7 @@ public class DiagnosisEngine {
             if (explicitDifferentEquipment) {
                 answeredPendingQuestion = null;
             }
+            /* ---------- 阶段二：图片理解 + 首轮知识检索（ask 内部会为本轮建 diagnosis_session 落库） ---------- */
             String imageContext = "";
             boolean imageNonRepair = false;
             try {
@@ -252,6 +276,7 @@ public class DiagnosisEngine {
                     : List.of();
             String fallback = result.getAnswer() == null ? "" : result.getAnswer();
 
+            /* ---------- 阶段三：话题切换判定与追问锚定（用上一轮话题词补检索，避免"还是不行"这类短句偏航） ---------- */
             // Anchor follow-up answers (especially answers to our pending question) to previous KB context.
             // 上一轮走的是文档分块时没有 matchedKbId，但仍需保留话题（设备+故障）用于追问
             String latestPreviousQuestion = history.isEmpty() ? null : latestTurn(history).getQuestion();
@@ -368,6 +393,7 @@ public class DiagnosisEngine {
                 }
             }
 
+            /* ---------- 阶段四：证据相关性门控，低相关/跨领域证据不得进入 prompt、安全提醒与引用 ---------- */
             // 生成/证据层相关性门控：低相关跨领域分块和无关知识条目不得进入 prompt、安全提醒与 citations。
             // 只影响本轮诊断的生成与引用，不改变 KnowledgeRetrievalService / Reranker 的召回与排序。
             String relevanceQuery = buildRelevanceQuery(
@@ -404,6 +430,7 @@ public class DiagnosisEngine {
                 }
             }
 
+            /* ---------- 阶段五：本轮状态位判定（水电安全提醒 / 无上下文 / 已建议报修 / 离题 / 低置信度） ---------- */
             final List<DiagnosisResult.Match> matches = resolvedMatches;
             boolean electricalWaterAlert = !closing && matches != null && !matches.isEmpty()
                     && hasElectricalWaterSafety(matches)
@@ -411,12 +438,15 @@ public class DiagnosisEngine {
 
             boolean needsContext = !closing && !triedBefore && !hasHistory
                     && matches.isEmpty() && followUpPhrase;
+            // 上一轮已明确建议报修、且本轮不是在回答追问：不再自己接话，直接走报修分流文案
             boolean repairFollowUp = contextFollowUp && answeredPendingQuestion == null
                     && previousSuggestedRepair(activeHistory, activeAssistantState);
+            // 闲聊判定：图片已判"与维修无关"时不算；出现维修词或有知识命中也不算
             boolean offTopic = !imageNonRepair && !closing && !needsContext && !contextFollowUp && !triedBefore
                     && !DiagnosisRules.isRepairRelated(q) && matches.isEmpty()
                     && !DiagnosisRules.isEmergency(q);
             Double topSimilarity = matches.isEmpty() ? null : matches.get(0).getSimilarity();
+            // 置信度优先用相似度分档；LIKE 降级检索拿不到相似度时，只信检索侧明确给出的 LOW
             boolean lowConfidence = !closing && !offTopic && !needsContext
                     && !contextFollowUp && !triedBefore && !repairFollowUp
                     && !DiagnosisRules.isEmergency(q)
@@ -424,6 +454,7 @@ public class DiagnosisEngine {
                     ? "LOW".equalsIgnoreCase(result.getConfidenceLevel())
                     : topSimilarity < lowConfidenceThreshold);
 
+            /* ---------- 阶段六：组装 DiagnosisContext，并从上一轮 structuredData 恢复槽位状态 ---------- */
             DiagnosisContext ctx = new DiagnosisContext();
             ctx.setTurnCount(activeHistory.size() + 1);
             ctx.setEmergency(DiagnosisRules.isEmergency(q));
@@ -465,6 +496,7 @@ public class DiagnosisEngine {
                 studentSteps = List.of();
             }
 
+            /* ---------- 阶段七：安全闸门 → 模式判定（闸门命中会强制切成报修分流） ---------- */
             DiagnosisSafetyGuard.SafetyDecision safety = safetyGuard.check(q, matches, ctx);
             if (safety.blocked()) {
                 ctx.setEmergency(true);
@@ -472,10 +504,12 @@ public class DiagnosisEngine {
             }
             DiagnosisMode mode = modeResolver.resolve(q, matches, activeHistory, ctx);
             if (repairFollowUp || safety.blocked()) {
+                // 闸门拦截或上一轮已建议报修：结果状态覆盖掉规则判定的模式
                 mode = DiagnosisMode.REPAIR_REDIRECT;
             }
             ctx.setMode(mode);
 
+            /* ---------- 阶段八：追问规划与本轮可见引用（被隐藏的分支不暴露任何引用） ---------- */
             String pendingQuestion = null;
             // 「还没尝试 / 试过但没改善」都不再固定走模板分支：
             // 已尝试状态已通过槽位收集，交给大模型结合知识与上下文生成回答，
@@ -495,6 +529,7 @@ public class DiagnosisEngine {
                     : evidencePayload(result, visibleMatches);
             String nextAction = decideNextAction(mode, closing, needsContext, pendingQuestion != null);
 
+            /* ---------- 阶段九：推送 meta 事件（前端据此渲染模式、置信度、追问与引用） ---------- */
             Map<String, Object> meta = new HashMap<>();
             meta.put("sessionId", result.getSessionId());
             meta.put("aiConversationId", aiConversationId);
@@ -514,6 +549,9 @@ public class DiagnosisEngine {
             meta.put("matches", visibleMatches.stream().map(this::briefMatch).toList());
             sink.emit("meta", meta);
 
+            /* ---------- 阶段十：回答分支——固定文案优先级高于模型，最后一个 else 才走流式生成 ----------
+             * 顺序：安全拦截 > 紧急 > 收尾 > 补上下文 > 离题 > 上轮已建议报修 > 无命中 >
+             *       报修分流 > 追问 > 无审核步骤；以上都不命中才让模型生成。 */
             StringBuilder fullAnswer = new StringBuilder();
             boolean degraded = false;
 
@@ -546,6 +584,7 @@ public class DiagnosisEngine {
             } else {
                 try {
                     if (lowConfidence && pendingQuestion == null) {
+                        // 低置信度且本轮不追问：先声明"把握不大"，再接模型正文
                         appendDelta(sink, fullAnswer, LOW_CONFIDENCE_TIP + "\n\n");
                     }
                     StringBuilder generated = new StringBuilder();
@@ -578,6 +617,7 @@ public class DiagnosisEngine {
                 }
             }
 
+            /* ---------- 阶段十一：清洗模型输出、兜底安全提醒，并把最终答案回填落库 ---------- */
             String baseAnswer = softenChatText(sanitizeAssistantText(fullAnswer.toString()));
             // 涉及“漏水靠近插座/电器”的用电安全时，关键安全提醒不能因模型改写而丢失；
             // 只有当前话题确实与水电安全相关且证据通过相关性门控时才补标准提醒，避免跨领域串台。
@@ -610,6 +650,7 @@ public class DiagnosisEngine {
                 log.warn("回填诊断会话答案失败: {}", e.getMessage());
             }
 
+            /* ---------- 阶段十二：组装 structuredData（下一轮状态机的输入）并落库 AI 会话消息 ---------- */
             String confidence = confidenceLevel(result, topSimilarity, matches.isEmpty(), closing);
             List<String> suggestions = questionPlanner.suggestedAnswers(pendingQuestion, ctx, matches);
             Map<String, Object> structuredData = new HashMap<>();
@@ -651,6 +692,7 @@ public class DiagnosisEngine {
                 log.warn("保存诊断助手消息失败 conversationId={}: {}", conversationId, e.getMessage());
             }
 
+            /* ---------- 阶段十三：推送 done 事件，携带结构化状态供前端与下一轮恢复 ---------- */
             Map<String, Object> done = new HashMap<>();
             done.put("sessionId", result.getSessionId());
             done.put("diagnosisSessionId", result.getSessionId());
@@ -676,7 +718,7 @@ public class DiagnosisEngine {
             done.put("attemptedSteps", attemptedSteps(activeHistory, triedBefore || repairFollowUp));
             sink.emit("done", done);
             sink.complete();
-        } catch (AbortException e) {
+        } catch (AbortException e) { // 用户中止：会话标记 aborted、清空答案，推 aborted 事件收尾，不算故障
             if (sessionId != null) {
                 try {
                     diagnosisSessionRepository.findById(sessionId).ifPresent(session -> {
@@ -700,6 +742,11 @@ public class DiagnosisEngine {
         }
     }
 
+    /**
+     * 按模式拼装系统提示词。askOne（本轮有 pendingQuestion）优先级最高：
+     * 强制模型只把这一个问题问出来、不给方案；answeredFollowUp 让模型先接住学生的回答再下判断，
+     * 避免答非所问地重复追问。
+     */
     private String systemPrompt(DiagnosisMode mode, boolean askOne, boolean answeredFollowUp) {
         if (askOne) {
             return BASE_RULES + """
@@ -743,6 +790,7 @@ public class DiagnosisEngine {
         };
     }
 
+    /** 模式 → nextAction 映射。优先级：收尾 > 报修分流 > 追问 > 操作/引导 > 普通作答 */
     private String decideNextAction(DiagnosisMode mode, boolean closing, boolean needsContext, boolean pending) {
         if (closing) {
             return "CLOSE";
@@ -759,6 +807,11 @@ public class DiagnosisEngine {
         return "ANSWER";
     }
 
+    /**
+     * 置信度分档：优先沿用检索侧给出的结论（LIKE 降级时可能为空），
+     * 缺失时按 Top-1 相似度分档——0.82 以上 HIGH、不低于配置阈值 MEDIUM、再低 LOW；完全无命中 NONE。
+     * 收尾轮固定 MEDIUM，避免"好的我试试"这种对话被打上低置信度标签。
+     */
     private String confidenceLevel(DiagnosisResult result, Double topSimilarity, boolean noMatch, boolean closing) {
         if (result.getConfidenceLevel() != null && !result.getConfidenceLevel().isBlank() && !noMatch) {
             return result.getConfidenceLevel();
@@ -778,6 +831,11 @@ public class DiagnosisEngine {
         return "LOW";
     }
 
+    /**
+     * 从主命中知识条目回填安全与分类字段到 ctx。
+     * 关键分支：知识库标注"不允许学生自检"时，直接置 repairRecommended 并把安全等级补成 HIGH，
+     * 让后面的模式判定与安全闸门都会把它推向报修分流；文档分块命中没有主键，回填不到就返回 null。
+     */
     private KnowledgeBase fillFromKnowledge(DiagnosisContext ctx, List<DiagnosisResult.Match> matches) {
         if (matches == null || matches.isEmpty() || isDocumentMatch(matches.get(0))
                 || matches.get(0).getId() == null) {
@@ -804,6 +862,7 @@ public class DiagnosisEngine {
         }).orElse(null);
     }
 
+    /** 只保留"学生可自己做"且非高风险的审核步骤——这是模型与固定文案唯一被允许给出的操作范围 */
     private List<KnowledgeStep> studentSteps(KnowledgeBase kb) {
         if (kb == null || kb.getId() == null) {
             return List.of();
@@ -814,6 +873,7 @@ public class DiagnosisEngine {
                 .toList();
     }
 
+    /** 无安全自检步骤可给时，统一引导学生走报修：有报修条件则点明“尤其是…时别自己弄”，否则只给通用提醒。 */
     private String repairRedirectTip(KnowledgeBase kb) {
         StringBuilder sb = new StringBuilder();
         sb.append("这个情况我不建议你自己再继续处理了，安全起见还是交给维修师傅来。");
@@ -824,6 +884,7 @@ public class DiagnosisEngine {
         return sb.toString();
     }
 
+    /** 固定追问文案：热水忽冷忽热先给烫伤提醒，再原样带上待确认问题（不调用模型，保证追问措辞稳定）。 */
     private String clarificationReply(DiagnosisContext ctx, List<DiagnosisResult.Match> matches,
                                       KnowledgeBase kb, String pendingQuestion) {
         StringBuilder reply = new StringBuilder();
@@ -833,6 +894,7 @@ public class DiagnosisEngine {
         return reply.append("我先确认一个关键信息：").append(pendingQuestion).toString();
     }
 
+    /** 命中知识但没有任何“学生可做且非高风险”步骤时的兜底回答：热水忽冷忽热先提示烫伤，其余走 missingStepsRedirectTip。 */
     private String noApprovedStepsReply(DiagnosisContext ctx, List<DiagnosisResult.Match> matches,
                                         KnowledgeBase kb) {
         if (isUnstableHotWaterIssue(ctx, matches, kb)) {
@@ -842,6 +904,8 @@ public class DiagnosisEngine {
         return missingStepsRedirectTip(kb);
     }
 
+    /** "还没试过就先按知识库步骤做"的文案：最多展示 2 步、成功判据折进括号、结尾带上报修条件兜底。
+     *  目前未被调用（历史模板，保留备用）。 */
     private String notTriedStepsReply(DiagnosisContext ctx, List<DiagnosisResult.Match> matches,
                                       KnowledgeBase kb, List<KnowledgeStep> studentSteps) {
         StringBuilder sb = new StringBuilder();
@@ -895,6 +959,11 @@ public class DiagnosisEngine {
         return !"electric".equals(waterSource);
     }
 
+    /**
+     * 是否属于"热水忽冷忽热"类问题：这类有烫伤风险，追问、转报修、无步骤兜底的文案
+     * 都要先加一句防烫伤提醒。判定只看设备类型 + 当前主知识的标题/问题/故障类型，
+     * 证据不足时宁可不加，避免给不相干的设备套上烫伤话术。
+     */
     private boolean isUnstableHotWaterIssue(DiagnosisContext ctx, List<DiagnosisResult.Match> matches,
                                             KnowledgeBase kb) {
         String equipment = questionPlanner.normalizeEquipmentType(
@@ -929,6 +998,7 @@ public class DiagnosisEngine {
         return containsAny(text, List.of("水温", "忽冷忽热", "冷热", "一会烫", "一会凉", "忽上忽下"));
     }
 
+    /** 知识命中但缺可用步骤时的兜底：先说明匹配到的大致情况，再明确“不乱教你”，并按需给出报修触发条件。 */
     private String missingStepsRedirectTip(KnowledgeBase kb) {
         StringBuilder sb = new StringBuilder();
         if (kb != null && kb.getTitle() != null && !kb.getTitle().isBlank()) {
@@ -943,6 +1013,7 @@ public class DiagnosisEngine {
         return sb.toString();
     }
 
+    /** 从上一轮 structuredData.collectedSlots 恢复已确认槽位，让"问过的槽"跨轮次延续 */
     private void restoreCollectedSlots(DiagnosisContext ctx, Map<String, Object> previousState) {
         Object savedSlots = previousState.get("collectedSlots");
         if (!(savedSlots instanceof Map<?, ?> slots)) {
@@ -955,6 +1026,10 @@ public class DiagnosisEngine {
         });
     }
 
+    /**
+     * 恢复已问过的槽位，保证同一问题在本会话内不被原样再问。
+     * 换话题时引擎不调用本方法（见调用处），否则新设备会被上一轮的追问顺序带偏。
+     */
     private void restoreAskedSlots(DiagnosisContext ctx, Map<String, Object> previousState) {
         Object saved = previousState.get("askedSlots");
         if (saved instanceof List<?> values) {
@@ -974,6 +1049,8 @@ public class DiagnosisEngine {
         }
     }
 
+    /** 恢复追问次数；旧会话没有该字段时，按上一轮 nextAction=ASK_QUESTION 粗略补 1 次，
+     *  保证追问次数上限跨轮次仍然生效，不会因为丢字段而无限追问 */
     private int clarificationCount(Map<String, Object> previousState) {
         Object count = previousState.get("clarificationCount");
         if (count instanceof Number number) {
@@ -982,6 +1059,7 @@ public class DiagnosisEngine {
         return "ASK_QUESTION".equals(stateText(previousState, "nextAction")) ? 1 : 0;
     }
 
+    /** 从上一轮 structuredData 里取非空白字符串字段，缺失或类型不对返回 null（兼容旧数据）。 */
     private String stateText(Map<String, Object> state, String key) {
         Object value = state.get(key);
         if (value instanceof String text && !text.isBlank()) {
@@ -990,6 +1068,7 @@ public class DiagnosisEngine {
         return null;
     }
 
+    /** 粗判一句短句或带指代/承接词的问题是否在延续上一轮话题（决定检索时是否拼接历史上下文）。 */
     private boolean looksLikeContextContinuation(String question) {
         String q = question == null ? "" : question.trim();
         if (q.isEmpty()) return false;
@@ -1026,6 +1105,7 @@ public class DiagnosisEngine {
                 .equals(questionPlanner.normalizeEquipmentType(previous));
     }
 
+    /** 判断本轮追问/回答里是否明确提到了上一轮待确认问题所指的设备，避免把同设备续问答误判成换话题。 */
     private boolean pendingQuestionMentionsEquipment(String question,
                                                      Map<String, Object> previousAssistantState) {
         String currentEquipment = questionPlanner.detectEquipmentType(question);
@@ -1034,6 +1114,7 @@ public class DiagnosisEngine {
                 && currentEquipment.equals(questionPlanner.detectEquipmentType(pendingQuestion));
     }
 
+    /** 文本是否命中任一非空关键词（空文本/空词表均返回 false）。 */
     private boolean containsAny(String text, List<String> words) {
         if (text == null || text.isBlank()) return false;
         for (String w : words) {
@@ -1096,6 +1177,7 @@ public class DiagnosisEngine {
         return sb.toString().trim();
     }
 
+    /** 以空格拼接非空片段，供检索查询词组拼接时跳过 null/空白字段。 */
     private void appendPart(StringBuilder sb, String part) {
         if (part == null || part.isBlank()) {
             return;
@@ -1106,6 +1188,10 @@ public class DiagnosisEngine {
         sb.append(part.trim());
     }
 
+    /**
+     * 追问续问时的上下文增强检索：把上一轮命中知识的设备/故障/问题 + 本轮问题拼成一个查询再检索一次；
+     * 无历史或检索失败时返回空列表，由调用方回退到普通检索结果。
+     */
     private List<DiagnosisResult.Match> augmentedContextSearch(String question,
                                                                List<DiagnosisSession> history,
                                                                Long userId,
@@ -1139,6 +1225,10 @@ public class DiagnosisEngine {
         }
     }
 
+    /**
+     * 构造“沿用上一轮命中知识”的结果（来源标 KNOWLEDGE_BASE、相似度沿用上一轮）：
+     * 仅当上一轮知识仍为 APPROVED 且当前检索没有足够有效证据时兜底使用。
+     */
     private List<DiagnosisResult.Match> inheritPreviousKnowledge(
             DiagnosisResult result, List<DiagnosisSession> history) {
         if (history.isEmpty() || latestTurn(history).getMatchedKbId() == null) {
@@ -1174,6 +1264,10 @@ public class DiagnosisEngine {
         return List.of(match);
     }
 
+    /**
+     * 组装模型用户提示词：本轮问题、已确认槽位、待确认追问、最多 3 条知识/文档依据、最近 4 轮对话、
+     * 是否已试过以及审核通过的学生自检步骤；同时约束引用来源、禁止编造并注入用电安全必答句。
+     */
     private String buildUserPrompt(String question, List<DiagnosisResult.Match> matches,
                                    List<DiagnosisSession> history, boolean triedBefore,
                                    String answeredPendingQuestion, String pendingQuestion, DiagnosisContext ctx,
@@ -1268,6 +1362,10 @@ public class DiagnosisEngine {
         return sb.toString();
     }
 
+    /**
+     * 模型不可用/输出被拦截时的固定兜底答案：按“无知识 / 有知识但无学生步骤 / 有步骤”三种情况拼口语化回复，
+     * 最多展示前 2 条审核步骤；存在 pendingQuestion 时保留追问。
+     */
     private String safeFallback(KnowledgeBase kb, List<KnowledgeStep> studentSteps,
                                 String pendingQuestion) {
         if (kb == null) {
@@ -1321,6 +1419,7 @@ public class DiagnosisEngine {
         return sb.toString();
     }
 
+    /** 学生表示“试过没用”时的固定转报修文案：点出已试步骤或“刚才按建议试过”，提醒反复尝试无益、建议直接报修。 */
     private String triedBeforeTip(DiagnosisContext ctx, List<DiagnosisResult.Match> matches,
                                   KnowledgeBase kb, List<DiagnosisSession> history) {
         StringBuilder sb = new StringBuilder();
@@ -1348,6 +1447,7 @@ public class DiagnosisEngine {
         return sb.toString();
     }
 
+    /** 取会话历史里最近一条非空助手回答，用于判断上一轮是否已给出可执行指导。 */
     private String latestAssistantAnswer(List<DiagnosisSession> history) {
         if (history == null || history.isEmpty()) {
             return null;
@@ -1361,6 +1461,7 @@ public class DiagnosisEngine {
         return null;
     }
 
+    /** 上一轮助手回答是否已给出可执行处理建议（排除纯追问句，需含动作/检查类词）。 */
     private boolean hasActionablePriorGuidance(String answer) {
         if (answer == null || answer.isBlank()) {
             return false;
@@ -1372,6 +1473,7 @@ public class DiagnosisEngine {
                 "关", "拔", "观察", "试", "处理", "更换", "拧", "滴", "按"));
     }
 
+    /** 取引用展示标签（知识标题或文档名/章节名，截断到 24 字）；电热水器专属知识在未确认电热水源时返回 null，避免张冠李戴。 */
     private String knowledgeReferenceLabel(DiagnosisContext ctx, List<DiagnosisResult.Match> matches,
                                            KnowledgeBase kb) {
         if (kb != null && kb.getTitle() != null && !kb.getTitle().isBlank()) {
@@ -1404,6 +1506,7 @@ public class DiagnosisEngine {
         return null;
     }
 
+    /** 从历史助手回答的“③ 分步操作”段落提取已尝试步骤（最多 5 条，去掉成功判据与编号），供“已试过”文案点名。 */
     private List<String> attemptedSteps(List<DiagnosisSession> history, boolean triedBefore) {
         if (!triedBefore || history.isEmpty()) {
             return List.of();
@@ -1446,6 +1549,7 @@ public class DiagnosisEngine {
         return steps;
     }
 
+    /** 文本截断到 max 字符，超出部分以省略号结尾（null 返回空串）。 */
     private String abbrev(String text, int max) {
         if (text == null) {
             return "";
@@ -1454,6 +1558,7 @@ public class DiagnosisEngine {
         return clean.length() <= max ? clean : clean.substring(0, max) + "…";
     }
 
+    /** null 安全的空串兜底，便于字符串拼接与匹配。 */
     private String nullToEmpty(String text) {
         return text == null ? "" : text;
     }
@@ -1479,6 +1584,7 @@ public class DiagnosisEngine {
         return brief;
     }
 
+    /** 引用卡片摘要文本：文档命中用分块 answer 正文（question 只是章节名），否则用 question/title，统一截断到 160 字。 */
     private String safeCitationText(DiagnosisResult.Match match) {
         String text = match.getQuestion();
         // 文档分块的 question 是章节名，真正的正文在 answer 里；引用卡片要展示正文
@@ -1491,7 +1597,10 @@ public class DiagnosisEngine {
         return abbrev(text, 160);
     }
 
-    /** 去掉模型偶尔复述的提示词标题，保留给学生看的正文 */
+    /**
+     * 清洗模型输出：去掉复述的提示词标题行；若发现推理/审查过程外泄，只保留「诊断」或「判断」标题之后的结论部分，
+     * 找不到结论时降级为固定报修提示语；清洗后为空则原样返回。
+     */
     private String sanitizeAssistantText(String text) {
         if (text == null) {
             return "";
@@ -1527,6 +1636,7 @@ public class DiagnosisEngine {
     }
 
 
+    /** 定位上一轮命中的知识库 ID：优先 structuredData.matchedKbId（兼容数字/字符串），否则回退历史会话的 matchedKbId。 */
     private Long previousMatchedKbId(Map<String, Object> previousAssistantState, List<DiagnosisSession> history) {
         if (previousAssistantState != null) {
             Object v = previousAssistantState.get("matchedKbId");
@@ -1544,6 +1654,7 @@ public class DiagnosisEngine {
         return null;
     }
 
+    /** 追问检索查询拼装：上一轮知识标题/设备/故障 + 上一轮助手状态里的设备/故障 + 本轮问题。 */
     private String buildFollowUpAugmentedQuestion(String question,
                                                   KnowledgeBase kb,
                                                   Map<String, Object> previousAssistantState) {
@@ -1564,6 +1675,7 @@ public class DiagnosisEngine {
         return sb.toString().trim();
     }
 
+    /** 按会话加载最近 3 轮诊断历史并按时间升序返回；异常或空会话直接返回空列表，不阻断诊断。 */
     private List<DiagnosisSession> loadHistory(Long userId, String conversationId) {
         if (userId == null || conversationId == null || conversationId.isBlank()) {
             return List.of();
@@ -1582,10 +1694,12 @@ public class DiagnosisEngine {
         }
     }
 
+    /** 取历史最后一轮（最新的诊断会话记录）。 */
     private DiagnosisSession latestTurn(List<DiagnosisSession> history) {
         return history.get(history.size() - 1);
     }
 
+    /** 读取上一条助手消息的 structuredData（JSON 反序列化为 Map），缺失/解析失败返回空 Map。 */
     private Map<String, Object> loadLatestAssistantState(Long userId, String conversationId) {
         try {
             String json = aiConversationService.latestAssistantStructuredData(userId, conversationId);
@@ -1598,6 +1712,7 @@ public class DiagnosisEngine {
         }
     }
 
+    /** 判断本轮输入是否在回答上一轮的 pendingQuestion（交给 questionPlanner 结合选项判断），是则返回该问题否则 null。 */
     private String answeredPendingQuestion(String answer, Map<String, Object> previousState) {
         if (previousState == null || previousState.isEmpty()) return null;
         String pendingQuestion = stateText(previousState, "pendingQuestion");
@@ -1610,6 +1725,7 @@ public class DiagnosisEngine {
                 ? pendingQuestion : null;
     }
 
+    /** 判断上一轮是否已明确引导学生报修（structuredData.nextAction/diagnosisMode 或助手回答里的报修指向词）。 */
     private boolean previousSuggestedRepair(List<DiagnosisSession> history,
                                             Map<String, Object> previousAssistantState) {
         String nextAction = stateText(previousAssistantState, "nextAction");
@@ -1627,6 +1743,7 @@ public class DiagnosisEngine {
                 "联系宿管报修", "找宿管报修", "建议报修", "点击报修"));
     }
 
+    /** 组装推送给前端/落库的引用证据列表：文档命中带 chunkId/documentId/页码等定位信息，知识命中带 knowledgeId。 */
     private List<Map<String, Object>> evidencePayload(DiagnosisResult result, List<DiagnosisResult.Match> matches) {
         List<Map<String, Object>> list = new ArrayList<>();
         if (matches == null || matches.isEmpty()) {
@@ -1655,6 +1772,10 @@ public class DiagnosisEngine {
         return list;
     }
 
+    /**
+     * 把模型可能输出的 Markdown 标题/加粗/表格/编号列表等“机器腔”压平成口语段落，并去掉常见模板小标题；
+     * 若开头是 **诊断** 则保留该标题原样。
+     */
     private String softenChatText(String text) {
         if (text == null || text.isBlank()) return text;
         boolean keepDiagnosisHeading = text.trim().startsWith("**诊断**");
@@ -1704,6 +1825,7 @@ public class DiagnosisEngine {
         return out;
     }
 
+    /** 为 DiagnosisResult 生成 Evidence 列表（snippet 取 answer 前 120 字），文档命中额外附分块定位字段。 */
     private List<DiagnosisResult.Evidence> buildEvidence(List<DiagnosisResult.Match> matches) {
         if (matches == null || matches.isEmpty()) return List.of();
         List<DiagnosisResult.Evidence> list = new ArrayList<>();
@@ -1729,6 +1851,7 @@ public class DiagnosisEngine {
         return list;
     }
 
+    /** 命中是否来自文档分块（而非结构化知识库）。 */
     private boolean isDocumentMatch(DiagnosisResult.Match match) {
         return match != null && SOURCE_DOCUMENT.equals(match.getSourceType());
     }
@@ -1738,6 +1861,7 @@ public class DiagnosisEngine {
         return match == null || isDocumentMatch(match) ? null : match.getId();
     }
 
+    /** 是否检测到模型把内部推理/审查步骤（“分析用户输入”“自我修正”等）输出给了用户。 */
     private boolean containsReasoningDisclosure(String text) {
         return List.of("分析用户输入", "识别核心问题", "起草回复结构", "自我修正",
                         "对照约束进行审查", "最终润色", "最终输出生成")
@@ -1745,6 +1869,7 @@ public class DiagnosisEngine {
                 .anyMatch(text::contains);
     }
 
+    /** 追加一段增量文本到完整答案并推送 delta 事件（固定文案与模型流式输出共用出口）。 */
     private void appendDelta(DiagnosisEventSink sink, StringBuilder fullAnswer, String text) {
         fullAnswer.append(text);
         sink.emit("delta", Map.of("text", text));

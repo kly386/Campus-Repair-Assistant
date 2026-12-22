@@ -38,6 +38,10 @@ import java.util.function.Consumer;
  *              try-with-resources 关闭 InputStream 从而断开上游 SSE、立即停止扣费。
  *              对限流（HTTP 429 / code 1305）和连接超时做 2 次退避重试；
  *              其它失败直接向上抛，由引擎降级为知识库原文。已吐过 token 的流不重试。
+ *
+ * <p>链路位置：DiagnosisEngine（SSE /session/stream 与 /ws/diagnosis 两条入口共用）→
+ *              DiagnosisChatStreamService 接口 → 本实现 → 上游 OpenAI 兼容模型；
+ *              全仓库仅 DiagnosisEngine 调用本类，ai_conversation 聊天走 AiClient 非流式调用，不经此处。
  * @Author 闵娟
  * @Date 2026-11-24
  * @Version 1.1
@@ -59,6 +63,10 @@ public class OpenAiCompatibleDiagnosisChatStreamService implements DiagnosisChat
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final HttpClient httpClient;
 
+    /**
+     * Spring 注入构造器：按 app.ai.router.chat-provider（zhipu/deepseek）挑选一套
+     * key/model/base-url 配置，连接超时 5 秒；未配置的提供商走默认值。
+     */
     @Autowired
     public OpenAiCompatibleDiagnosisChatStreamService(
             @Value("${app.ai.router.chat-provider:zhipu}") String provider,
@@ -75,6 +83,7 @@ public class OpenAiCompatibleDiagnosisChatStreamService implements DiagnosisChat
                         .build());
     }
 
+/** 可注入 HttpClient 的构造器（测试/内部用）：按 provider 选择对应 key/model/baseUrl，未知 provider 直接抛错。 */
     OpenAiCompatibleDiagnosisChatStreamService(
             String provider, String zhipuApiKey, String zhipuModel, String zhipuBaseUrl,
             String deepSeekApiKey, String deepSeekModel, String deepSeekBaseUrl,
@@ -99,6 +108,15 @@ public class OpenAiCompatibleDiagnosisChatStreamService implements DiagnosisChat
         log.info("自助诊断聊天提供商已配置：{}，模型：{}", providerDisplayName(), model);
     }
 
+    /**
+     * 流式对话一次：组装 stream=true 请求体，端点经 SafeUrlValidator 校验后发起 POST，
+     * 按 1s/2s 退避最多重试 2 次（仅限流与连接超时可重试，且必须一个 token 都没吐过）。
+     *
+     * <p>异常语义：AbortException = 用户中止（直接上抛，不再重试）；
+     * RateLimitException / HttpConnectTimeoutException = 重试耗尽后上抛；
+     * 其余异常记 usage 日志后原样上抛，由 DiagnosisEngine 降级为知识库原文。
+     * 每次尝试成功/失败/中止都会写一条 ai_usage_log（caller=diagnosis_chat_stream）。
+     */
     @Override
     public void streamChat(String systemPrompt, String userPrompt,
                            Consumer<String> onToken, BooleanSupplier aborted) throws Exception {
@@ -112,6 +130,7 @@ public class OpenAiCompatibleDiagnosisChatStreamService implements DiagnosisChat
                 Map.of("role", "system", "content", systemPrompt),
                 Map.of("role", "user", "content", userPrompt)));
         if ("deepseek".equals(provider)) {
+            // DeepSeek 默认开启思考模式，显式关闭以降低首字延迟与 token 消耗
             requestBody.put("thinking", Map.of("type", "disabled"));
         }
         String body = objectMapper.writeValueAsString(requestBody);
@@ -128,7 +147,7 @@ public class OpenAiCompatibleDiagnosisChatStreamService implements DiagnosisChat
         long start = System.currentTimeMillis();
         try {
             for (int attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-                boolean[] emitted = {false};
+                boolean[] emitted = {false}; // 是否已向下游吐过 token：吐过就不再重试，避免回答出现半截重复
                 Consumer<String> guarded = token -> {
                     emitted[0] = true;
                     onToken.accept(token);
@@ -168,6 +187,13 @@ public class OpenAiCompatibleDiagnosisChatStreamService implements DiagnosisChat
         }
     }
 
+    /**
+     * 单次请求：非 200 先读错误体（429 或含 1305 判定为限流），成功则逐行读 SSE，
+     * 从 choices[0].delta.content 取增量交给 onToken。
+     *
+     * <p>读每行前、吐每个 token 前都检查 aborted，命中立即抛 AbortException，
+     * try-with-resources 关闭 InputStream 从而断开上游连接、停止扣费。
+     */
     private void streamOnce(HttpRequest request, Consumer<String> onToken,
                             BooleanSupplier aborted) throws Exception {
         HttpResponse<InputStream> response = httpClient.send(request,
@@ -232,6 +258,7 @@ public class OpenAiCompatibleDiagnosisChatStreamService implements DiagnosisChat
 
     /** 仅限流可重试；其它异常直接降级 */
 
+/** 写一条 ai_usage_log 使用记录（成功/中止/失败均记），写库失败仅 warn 不覆盖主异常。 */
     private void logUsage(String caller, boolean success, long costMillis, String error, boolean mock) {
         try {
             AiUsageLog row = new AiUsageLog();
@@ -250,10 +277,12 @@ public class OpenAiCompatibleDiagnosisChatStreamService implements DiagnosisChat
         }
     }
 
+/** 提供商展示名：deepseek → DeepSeek，其余按智谱展示（用于日志与错误文案）。 */
     private String providerDisplayName() {
         return "deepseek".equals(provider) ? "DeepSeek" : "智谱";
     }
 
+/** 校验并规范化 baseUrl：非空校验并去掉结尾多余斜杠，避免拼接 /chat/completions 出现双斜杠。 */
     private static String normalizeBaseUrl(String value) {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException("Chat provider base URL must not be empty");
@@ -262,6 +291,7 @@ public class OpenAiCompatibleDiagnosisChatStreamService implements DiagnosisChat
         return trimmed.endsWith("/") ? trimmed.substring(0, trimmed.length() - 1) : trimmed;
     }
 
+/** 限流专用异常：仅此异常与连接超时会被上层重试。 */
     private static class RateLimitException extends Exception {
         RateLimitException(String message) {
             super(message);

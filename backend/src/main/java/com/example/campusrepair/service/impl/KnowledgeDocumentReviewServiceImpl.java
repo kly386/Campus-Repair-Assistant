@@ -42,6 +42,15 @@ public class KnowledgeDocumentReviewServiceImpl implements KnowledgeDocumentRevi
     private final KbDocumentRepository documentRepository;
     private final KbDocumentChunkRepository chunkRepository;
 
+    /**
+     * 编辑分块内容：写入 edited_content 并重算 content_hash，review_status 回 PENDING
+     * （编辑后必须重新审核），向量/BM25 索引状态一并重置 PENDING，分块恢复 ACTIVE。
+     *
+     * @param content 新内容，去首尾空白后不能为空（400）
+     * @return 更新后的分块
+     * @throws ResponseStatusException 404 不存在；409 状态不可审核或分块已删除；400 内容为空
+     * 副作用：分块状态变更 + 文档推进为 REVIEWING（markReviewing）
+     */
     @Override
     @Transactional
     public KbDocumentChunk updateChunk(Long documentId, Long chunkId, String content) {
@@ -66,6 +75,13 @@ public class KnowledgeDocumentReviewServiceImpl implements KnowledgeDocumentRevi
         return saved;
     }
 
+    /**
+     * 删除分块：软删（chunk_status=DELETED + review_status=REJECTED），不物理删行，
+     * 保证 chunk_index 稳定且后续文档级审核不会再把它算进可发布集合。
+     *
+     * @throws ResponseStatusException 404 不存在；409 状态不可审核
+     * 副作用：文档推进为 REVIEWING
+     */
     @Override
     @Transactional
     public void deleteChunk(Long documentId, Long chunkId) {
@@ -78,6 +94,12 @@ public class KnowledgeDocumentReviewServiceImpl implements KnowledgeDocumentRevi
         log.info("分块已删除 documentId={} chunkId={}", documentId, chunkId);
     }
 
+    /**
+     * 单块审核：approved 置 APPROVED+ACTIVE，否则 REJECTED+INACTIVE（不进入索引）。
+     * 只改这一块并把文档推进为 REVIEWING，是否发布由 submitReview 文档级决定。
+     *
+     * @throws ResponseStatusException 404 不存在；409 状态不可审核或分块已删除
+     */
     @Override
     @Transactional
     public void reviewChunk(Long documentId, Long chunkId, boolean approved) {
@@ -90,6 +112,16 @@ public class KnowledgeDocumentReviewServiceImpl implements KnowledgeDocumentRevi
         markReviewing(document);
     }
 
+    /**
+     * 文档级审核（发布闸口）。拒绝：全部非删除分块置 REJECTED+INACTIVE，文档 REJECTED。
+     * 通过：PENDING 分块自动置 APPROVED+ACTIVE；已 APPROVED 且 ACTIVE 的分块把索引状态
+     * 重置 PENDING（等待索引阶段重建向量/BM25）；没有可发布分块抛 409；否则文档置 INDEXING。
+     * 注意：本方法不创建索引任务，索引幂等键由 DocumentIndexService.submitIndex 统一生成。
+     *
+     * @return 更新后的 kb_document（INDEXING 或 REJECTED）
+     * @throws ResponseStatusException 404 不存在；409 状态不可审核或没有可发布分块
+     * 副作用：批量改分块 + 文档状态，bump lock_version
+     */
     @Override
     @Transactional
     public KbDocument submitReview(Long documentId, boolean approved) {
@@ -146,6 +178,7 @@ public class KnowledgeDocumentReviewServiceImpl implements KnowledgeDocumentRevi
 
     // -------------------------------------------------------------- 内部实现
 
+    /** 审核前置校验：文档必须存在且处于可审核状态（仅 CHUNKED / REVIEWING），否则 404/409 */
     private KbDocument reviewableDocument(Long documentId) {
         KbDocument document = documentRepository.findById(documentId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "文档不存在: " + documentId));
@@ -170,6 +203,7 @@ public class KnowledgeDocumentReviewServiceImpl implements KnowledgeDocumentRevi
         }
     }
 
+    /** 任一分块被编辑/删除/审核后，把文档从 CHUNKED 推进为 REVIEWING（已是则跳过） */
     private void markReviewing(KbDocument document) {
         if (!"REVIEWING".equalsIgnoreCase(document.getDocumentStatus())) {
             document.setDocumentStatus("REVIEWING");
@@ -178,10 +212,12 @@ public class KnowledgeDocumentReviewServiceImpl implements KnowledgeDocumentRevi
         }
     }
 
+    /** bump lock_version：让并发的解析/索引写入能感知文档已被人工修改（乐观锁） */
     private void touch(KbDocument document) {
         document.setLockVersion(document.getLockVersion() == null ? 1 : document.getLockVersion() + 1);
     }
 
+    /** 编辑内容的 SHA-256，写入 content_hash，供 IngestionTaskKeys.indexKey 计算索引幂等指纹 */
     private String sha256(String content) {
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256")

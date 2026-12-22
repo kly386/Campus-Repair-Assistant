@@ -5,6 +5,11 @@ import java.util.List;
 /**
  * 自助诊断规则常量（唯一来源）
  *
+ * 处在自助诊断链路的最底层：DiagnosisModeResolver（分诊）、DiagnosisSafetyGuard（安全闸门）、
+ * DiagnosisEngine（回答分支）、DiagnosisQuestionPlanner（安全征兆分类）都直接读这里的词表与判定方法，
+ * 保证"什么算紧急、什么算维修咨询、什么算收尾"在检索落库与流式回答两处口径完全一致。
+ * 词表均为学生口语写法，新增说法要同时照顾否定式（"没冒烟"不能算紧急）。
+ *
  * @Description 检索服务（落库时判定紧急等级）与诊断引擎（流式回答时分层拦截）
  *              共用同一套规则，避免两处判断不一致导致数据前后矛盾。
  * @Author 闵娟
@@ -74,6 +79,7 @@ public final class DiagnosisRules {
     private DiagnosisRules() {
     }
 
+    /** 大小写不敏感的包含判断，所有词表判定的公共底座；空文本一律返回 false */
     public static boolean containsAny(String text, List<String> words) {
         if (text == null || text.isBlank()) {
             return false;
@@ -82,6 +88,10 @@ public final class DiagnosisRules {
         return words.stream().anyMatch(w -> lower.contains(w.toLowerCase()));
     }
 
+    /**
+     * 是否命中高危词（烫伤/触电/燃气/漏水漫水等），命中后引擎只给安全提示、不输出操作步骤。
+     * 走 containsUnnegated 而不是简单包含：学生问"没闻到焦味要紧吗"不能被当成已发生危险。
+     */
     public static boolean isEmergency(String question) {
         if (question == null || question.isBlank()) {
             return false;
@@ -90,6 +100,12 @@ public final class DiagnosisRules {
         return EMERGENCY_WORDS.stream().anyMatch(word -> containsUnnegated(normalized, word.toLowerCase()));
     }
 
+    /**
+     * 判断高危词前面的语境是否为肯定说法：前面若只有否定词（没有/没/未/无/不）则不算命中，
+     * 若是"有没有火花"这类疑问则按紧急处理（宁可多拦一次，也不放走真实危险）。
+     * 为什么只回看 8 个字符：太长会把上一句的否定串到这一句上；
+     * 为什么先找转折词：一旦出现"但是/不过"，转折之后才是真实语义（"没有烟，但是有焦味"算紧急）。
+     */
     private static boolean containsUnnegated(String text, String word) {
         int index = text.indexOf(word);
         while (index >= 0) {
@@ -112,10 +128,12 @@ public final class DiagnosisRules {
         return false;
     }
 
+    /** 是否命中维修领域词：命中才当维修咨询，否则引擎按闲聊/离题走固定拒答文案 */
     public static boolean isRepairRelated(String question) {
         return containsAny(question, REPAIR_WORDS);
     }
 
+    /** 是否是承接上一轮的追问（"然后呢/试过了"）；没有知识命中时也不能当成闲聊拒答 */
     public static boolean isFollowUp(String question) {
         return containsAny(question, FOLLOW_UP_WORDS);
     }
@@ -131,6 +149,7 @@ public final class DiagnosisRules {
                 .sorted((a, b) -> Integer.compare(b.length(), a.length()))
                 .toList();
         String cleaned = question;
+        // 先按长度从长到短剔除"没试过"类说法，避免"还没试过"被短词截断后残留"试过"造成误判
         for (String phrase : notTriedPhrases) {
             cleaned = cleaned.replace(phrase, " ");
         }

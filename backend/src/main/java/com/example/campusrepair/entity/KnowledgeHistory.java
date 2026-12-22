@@ -21,6 +21,7 @@ import java.time.LocalDateTime;
 @Data
 public class KnowledgeHistory {
 
+    /** 主键 ID（数据库自增） */
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -59,30 +60,39 @@ public class KnowledgeHistory {
 
     /* ---------- V2 结构化快照（旧快照这些列为 NULL，回滚时保持兼容） ---------- */
 
+    /** V2 快照：设备类型（如空调 / 热水器 / 电路），旧快照为 NULL */
     @Column(name = "equipment_type", length = 50)
     private String equipmentType;
 
+    /** V2 快照：故障类型（如不制冷 / 不出热水），旧快照为 NULL */
     @Column(name = "fault_type", length = 80)
     private String faultType;
 
+    /** V2 快照：归一化症状描述，旧快照为 NULL */
     @Column(name = "symptom", columnDefinition = "TEXT")
     private String symptom;
 
+    /** V2 快照：同义词 JSON 数组（如 ["空调不凉","吹的是热风"]），旧快照为 NULL */
     @Column(name = "synonyms", columnDefinition = "JSON")
     private String synonyms;
 
+    /** V2 快照：可能原因 JSON 数组，旧快照为 NULL */
     @Column(name = "possible_causes", columnDefinition = "JSON")
     private String possibleCauses;
 
+    /** V2 快照：安全等级 LOW / MEDIUM / HIGH，旧快照为 NULL */
     @Column(name = "safety_level", length = 20)
     private String safetyLevel;
 
+    /** V2 快照：是否允许学生自行简单自检（NULL = 未知），旧快照为 NULL */
     @Column(name = "self_check_allowed")
     private Boolean selfCheckAllowed;
 
+    /** V2 快照：达到什么条件必须报修，旧快照为 NULL */
     @Column(name = "report_condition", columnDefinition = "TEXT")
     private String reportCondition;
 
+    /** V2 快照：知识内容版本号（与主表 content_version 对应），旧快照为 NULL */
     @Column(name = "content_version")
     private Integer contentVersion;
 
@@ -90,9 +100,11 @@ public class KnowledgeHistory {
     @Column(name = "steps_json", columnDefinition = "JSON")
     private String stepsJson;
 
+    /** 快照生成时间（即编辑/回滚发生时刻） */
     @Column(name = "gmt_create")
     private LocalDateTime gmtCreate;
 
+    /** 快照记录最后修改时间（历史只增不改，通常与 gmt_create 相同） */
     @Column(name = "gmt_modified")
     private LocalDateTime gmtModified;
 }

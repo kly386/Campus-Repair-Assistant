@@ -40,11 +40,19 @@ public class ChromaChunkVectorStoreClient implements ChunkVectorStoreClient {
     private volatile String collectionId;
     private volatile Integer collectionDimension;
 
+    /** 是否启用分块向量通道（读取 CHROMA_ENABLED 配置），未启用时所有操作直接短路。 */
     @Override
     public boolean enabled() {
         return properties.isEnabled();
     }
 
+    /**
+     * 确保分块集合存在且属性正确（cosine 距离、维度与配置一致），返回是否可用。
+     *
+     * <p>GET 集合 → 404/InvalidCollection 则 POST 创建（409 冲突说明并发已建，回查即可）；
+     * 任何校验或网络失败都会调用 markUnavailable 置 collectionReady=false 并只记日志，
+     * 即"Chroma 挂了也不阻断主流程"，调用方降级为 MySQL LIKE 检索。
+     */
     @Override
     public boolean ensureCollection() {
         if (!enabled()) {
@@ -69,6 +77,7 @@ public class ChromaChunkVectorStoreClient implements ChunkVectorStoreClient {
         }
     }
 
+/** 创建分块集合（cosine）；409 冲突说明并发已创建，回查即可；任何失败标记不可用。 */
     private boolean createCollection(RestTemplate rt, String url) {
         Map<String, Object> body = Map.of(
                 "name", properties.getDocumentCollection(),
@@ -90,6 +99,7 @@ public class ChromaChunkVectorStoreClient implements ChunkVectorStoreClient {
         }
     }
 
+/** 校验集合响应：必须有 id、cosine 距离、维度与配置一致后置 collectionReady=true，否则标不可用。 */
     private boolean markReady(Map<String, Object> collection) {
         Object id = collection == null ? null : collection.get("id");
         collectionId = id == null ? null : String.valueOf(id);
@@ -113,6 +123,7 @@ public class ChromaChunkVectorStoreClient implements ChunkVectorStoreClient {
         return true;
     }
 
+/** 统一不可用处理：清空集合缓存状态、记录告警并返回 false，供调用方静默降级。 */
     private boolean markUnavailable(String message) {
         collectionReady = false;
         collectionId = null;
@@ -121,6 +132,13 @@ public class ChromaChunkVectorStoreClient implements ChunkVectorStoreClient {
         return false;
     }
 
+    /**
+     * 按给定向量 ID 幂等 upsert（同 ID 覆盖，不产生重复向量）。
+     *
+     * <p>四组入参（ids/embeddings/metadatas/documents）长度必须一致，否则抛
+     * IllegalArgumentException；未启用、集合未就绪或向量维度不匹配时返回 false（静默降级），
+     * 网络失败同样只记日志返回 false，不向上抛。
+     */
     @Override
     public boolean upsert(List<String> ids, List<float[]> embeddings,
                           List<Map<String, Object>> metadatas, List<String> documents) {
@@ -155,6 +173,12 @@ public class ChromaChunkVectorStoreClient implements ChunkVectorStoreClient {
         }
     }
 
+    /**
+     * 相似检索，返回 chunkId 与余弦相似度；失败返回空列表。
+     *
+     * <p>向量库返回的是 cosine distance，这里换算 score = 1 - distance 并夹到 [-1,1]；
+     * 未启用/未就绪/维度不符/请求异常一律返回空列表（降级分支，不抛异常）。
+     */
     @Override
     public List<QueryHit> query(float[] embedding, int topK) {
         if (!enabled() || !collectionReady || embedding == null || embedding.length == 0
@@ -176,6 +200,11 @@ public class ChromaChunkVectorStoreClient implements ChunkVectorStoreClient {
         }
     }
 
+    /**
+     * 列出集合内所有向量 ID；不可用时返回 empty。
+     *
+     * <p>按 limit=1000 分页拉取直到取不满一页，供"库内 ID 与 MySQL 对账"类清理逻辑使用。
+     */
     @Override
     public Optional<Set<String>> existingIds() {
         if (!enabled() || !collectionReady) {
@@ -207,6 +236,12 @@ public class ChromaChunkVectorStoreClient implements ChunkVectorStoreClient {
         }
     }
 
+    /**
+     * 删除指定向量 ID；失败返回 false（调用方只记日志，不绕过 MySQL 可见性过滤）。
+     *
+     * <p>空入参视为成功（无事可做）；删除失败不影响文档在检索侧的可见性判定，
+     * 可见性始终以 MySQL 状态为准，残留向量靠后续重建索引清理。
+     */
     @Override
     public boolean deleteIds(Collection<String> ids) {
         if (!enabled() || !collectionReady) {
@@ -228,6 +263,7 @@ public class ChromaChunkVectorStoreClient implements ChunkVectorStoreClient {
 
     // -------------------------------------------------------------- 内部实现
 
+/** 校验向量维度：非空、与配置维度一致（若配置>0），并与已查询到的集合维度一致。 */
     private boolean validDimension(float[] embedding) {
         if (embedding == null || embedding.length == 0) {
             return false;
@@ -242,6 +278,7 @@ public class ChromaChunkVectorStoreClient implements ChunkVectorStoreClient {
     }
 
     @SuppressWarnings("unchecked")
+/** 解析 Chroma query 响应：取 ids/distances/metadatas，distance 换算余弦相似度 score=1-distance 并夹到 [-1,1]。 */
     private List<QueryHit> parseHits(Map<String, Object> resp) {
         if (resp == null || !(resp.get("ids") instanceof List<?> idsList) || idsList.isEmpty()) {
             return List.of();
@@ -268,6 +305,7 @@ public class ChromaChunkVectorStoreClient implements ChunkVectorStoreClient {
         return hits;
     }
 
+/** 从 metadata.chunkId 或向量 ID（kbdoc:{chunkId}:{model}）解析 chunkId，解析失败返回 null 丢弃该命中。 */
     private Long parseChunkId(String vectorId, Object metadata) {
         if (metadata instanceof Map<?, ?> map && map.get("chunkId") instanceof Number number) {
             return number.longValue();
@@ -286,6 +324,7 @@ public class ChromaChunkVectorStoreClient implements ChunkVectorStoreClient {
         }
     }
 
+/** float[] 转 List<Float>（Chroma JSON 请求体需要）。 */
     private List<Float> toList(float[] arr) {
         List<Float> list = new ArrayList<>(arr.length);
         for (float v : arr) {
@@ -294,6 +333,7 @@ public class ChromaChunkVectorStoreClient implements ChunkVectorStoreClient {
         return list;
     }
 
+/** 按配置超时构建 RestTemplate。 */
     private RestTemplate restTemplate() {
         return restTemplateBuilder
                 .setConnectTimeout(Duration.ofMillis(properties.getTimeoutMs()))
@@ -301,16 +341,19 @@ public class ChromaChunkVectorStoreClient implements ChunkVectorStoreClient {
                 .build();
     }
 
+/** 配置的 Chroma 地址去掉末尾斜杠。 */
     private String baseUrl() {
         String base = properties.getBaseUrl();
         return base.endsWith("/") ? base.substring(0, base.length() - 1) : base;
     }
 
+/** 按集合名 URL 编码拼接集合路由（GET 检查/创建）。 */
     private String collectionUrl() {
         String collection = UriUtils.encodePathSegment(properties.getDocumentCollection(), StandardCharsets.UTF_8);
         return baseUrl() + "/api/v1/collections/" + collection;
     }
 
+/** 按集合 UUID 拼资源路由（upsert/query/get/delete），集合未就绪直接抛错。 */
     private String collectionResourceUrl() {
         if (!collectionReady || collectionId == null) {
             throw new IllegalStateException("Chroma chunk collection is not ready");

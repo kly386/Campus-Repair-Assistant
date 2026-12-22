@@ -47,6 +47,16 @@ public class DocumentPublishTxService {
     private final KbIngestionTaskRepository taskRepository;
     private final VectorCleanupService vectorCleanupService;
 
+    /**
+     * 首次发布/新版本发布（单事务）：
+     * 1. 按 file_hash 锁定同血缘文档，仅允许 INDEXING 文档发布；
+     * 2. 取该版本分块，要求存在已审核通过（ACTIVE + APPROVED）分块且向量/BM25 均 READY 或 SKIPPED；
+     * 3. 校验索引任务仍归当前 workerId 所有（防接管者重复发布）；
+     * 4. 若血缘中已有更高版本的已发布当前版，则本次只标记 PUBLISHED 不切换当前版本（SUPERSEDED）；
+     * 5. 否则先摘掉旧当前版本（saveAndFlush 规避生成列唯一索引冲突），再把目标置为当前版本；
+     * 6. 计算需保留的向量 ID，其余旧向量入队清理任务，最后以 workerId 条件收尾任务。
+     * 任一步返回非成功状态直接结束；finishTask 更新 0 行时抛异常回滚整个事务。
+     */
     @Transactional
     public PublishResult publishVersion(Long documentId, Long taskId, String workerId) {
         if (documentId == null) {
@@ -127,6 +137,11 @@ public class DocumentPublishTxService {
                 superseded ? "已发布但存在更高当前版本，不切换当前版本" : "发布成功");
     }
 
+    /**
+     * 已发布当前版本的重建索引发布（不切换版本）：
+     * 仅 PUBLISHED 且 currentVersionFlag=true 的文档可重建；分块就绪与任务所有权校验同 publishVersion；
+     * 成功后只回写分块数与 lockVersion，并把不再使用的旧向量（换模型版本/已删分块）入队清理。
+     */
     @Transactional
     public PublishResult publishReindex(Long documentId, Long taskId, String workerId) {
         if (documentId == null) {
@@ -180,6 +195,7 @@ public class DocumentPublishTxService {
 
     // -------------------------------------------------------------- 内部实现
 
+/** 锁定与目标文档同 file_hash 的全部版本（SELECT ... FOR UPDATE）；无 hash 或未命中时退化为只锁目标行，避免并发切换当前版本互相覆盖。 */
     private LockedLineage lockLineage(Long documentId) {
         KbDocument probe = documentRepository.findById(documentId).orElse(null);
         if (probe == null) {
@@ -204,6 +220,7 @@ public class DocumentPublishTxService {
         return new LockedLineage(target, lineage);
     }
 
+/** 校验索引任务归属：任务存在、属于该文档、状态 PROCESSING 且 workerId 与当前执行者一致，否则返回原因。 */
     private TaskOwnership checkTaskOwnership(Long taskId, Long documentId, String workerId) {
         if (taskId == null || workerId == null) {
             return new TaskOwnership(false, "缺少任务或执行者标识");
@@ -224,6 +241,7 @@ public class DocumentPublishTxService {
         return new TaskOwnership(true, "");
     }
 
+/** 条件收尾索引任务（仅当 taskId + workerId 仍匹配才置 SUCCESS）；更新 0 行说明所有权丢失，抛异常触发事务回滚。 */
     private void finishTask(Long taskId, String workerId, int chunks) {
         int rows = taskRepository.finishSuccess(taskId, workerId, LocalDateTime.now(), chunks, chunks);
         if (rows != 1) {
@@ -231,6 +249,7 @@ public class DocumentPublishTxService {
         }
     }
 
+/** 过滤可发布分块：chunkStatus=ACTIVE 且审核状态 APPROVED（已删除/待审/驳回的分块不参与发布）。 */
     private List<KbDocumentChunk> approvedChunks(List<KbDocumentChunk> chunks) {
         List<KbDocumentChunk> approved = new ArrayList<>();
         for (KbDocumentChunk chunk : chunks) {
@@ -242,6 +261,7 @@ public class DocumentPublishTxService {
         return approved;
     }
 
+/** 所有可发布分块的向量索引与 BM25 索引均处于 READY 或 SKIPPED（通道未启用）才允许发布。 */
     private boolean allReady(List<KbDocumentChunk> approved) {
         for (KbDocumentChunk chunk : approved) {
             if (!readyOrSkipped(chunk.getVectorIndexStatus())
@@ -252,11 +272,13 @@ public class DocumentPublishTxService {
         return true;
     }
 
+/** 索引状态是否就绪或无需该通道：READY/SKIPPED 为真，其余（含 null）为假。 */
     private boolean readyOrSkipped(String status) {
         String normalized = upper(status);
         return STATUS_READY.equals(normalized) || STATUS_SKIPPED.equals(normalized);
     }
 
+/** 计算发布后仍需保留的向量 ID 集合：跳过向量通道 SKIPPED 的分块，同时收录分块已落库的 vectorId 与按 kbdoc:{chunkId}:{model} 推导的 ID（兼容旧数据）。 */
     private Set<String> keepVectorIds(KbDocument target, List<KbDocumentChunk> approved) {
         Set<String> keep = new LinkedHashSet<>();
         for (KbDocumentChunk chunk : approved) {
@@ -274,6 +296,7 @@ public class DocumentPublishTxService {
         return keep;
     }
 
+/** 收集同血缘中可清理的旧向量 ID：目标文档取全部历史分块，其他版本只取 PUBLISHED/OFFLINE（不清理仍在 INDEXING/审核中的版本），最后剔除 keep。 */
     private Set<String> collectStaleVectorIds(List<KbDocument> documents, KbDocument target, Set<String> keep) {
         Set<String> all = new LinkedHashSet<>();
         for (KbDocument document : documents) {
@@ -299,6 +322,7 @@ public class DocumentPublishTxService {
         return all;
     }
 
+/** 推导分块向量 ID：已有 vectorId 直接用，否则按 kbdoc:{chunkId}:{modelVersion} 组装（模型版本优先分块自身，回退文档）。 */
     private String vectorIdOf(KbDocumentChunk chunk, String fallbackModelVersion) {
         if (chunk.getVectorId() != null && !chunk.getVectorId().isBlank()) {
             return chunk.getVectorId();
@@ -308,28 +332,35 @@ public class DocumentPublishTxService {
         return "kbdoc:" + chunk.getId() + ":" + modelVersion;
     }
 
+/** 文档版本号兜底：未设置时按 1 处理。 */
     private int versionOf(KbDocument document) {
         return document.getVersion() == null ? 1 : document.getVersion();
     }
 
+/** 乐观锁版本号递增：未设置时从 1 开始。 */
     private int nextLock(KbDocument document) {
         return document.getLockVersion() == null ? 1 : document.getLockVersion() + 1;
     }
 
+/** null 安全的空列表兜底，避免仓库返回 null 时空指针。 */
     private List<KbDocumentChunk> safeList(List<KbDocumentChunk> chunks) {
         return chunks == null ? List.of() : chunks;
     }
 
+/** 状态值统一转大写比较（null 转空串），屏蔽大小写差异。 */
     private String upper(String value) {
         return value == null ? "" : value.toUpperCase(Locale.ROOT);
     }
 
+/** 已加锁的文档血缘快照：target 为本次发布目标，lineage 为同 file_hash 的全部版本。 */
     private record LockedLineage(KbDocument target, List<KbDocument> lineage) {
     }
 
+/** 任务所有权校验结果：ok=false 时 message 说明不通过原因。 */
     private record TaskOwnership(boolean ok, String message) {
     }
 
+/** 发布事务中止异常：由 finishTask 在所有权丢失时抛出，供外层转成 OWNERSHIP_LOST 结果并触发回滚。 */
     static final class PublishAbortException extends RuntimeException {
         PublishAbortException(String message) {
             super(message);

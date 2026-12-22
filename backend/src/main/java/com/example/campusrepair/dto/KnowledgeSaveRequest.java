@@ -13,6 +13,9 @@ import java.util.List;
  * @Description 管理员端创建与编辑共用。审核状态、来源、帮助数、来源工单等由服务端
  *              控制，不接受前端传入（防止越权直改审核状态）。
  *              V2 增加结构化字段；第一阶段新字段允许为空，旧接口原有字段继续兼容。
+ *              对应接口：POST /api/knowledge 与 PUT /api/knowledge/{id}（均需 knowledge:manage）。
+ *              校验：keyword / question / answer @NotBlank，长字段按 @Size 限长，
+ *              steps 经 @Valid 级联校验 KnowledgeStepDTO。
  * @Author 闵娟
  * @Date 2026-11-17
  * @Version 2.0

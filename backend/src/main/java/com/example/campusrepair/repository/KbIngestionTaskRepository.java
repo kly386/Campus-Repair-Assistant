@@ -12,20 +12,34 @@ import java.util.Optional;
 
 import org.springframework.transaction.annotation.Transactional;
 
+/**
+ * 文档入库任务数据访问
+ *
+ * <p>除常规查询外，提供一组带状态/所有权条件的原子 UPDATE（抢占、心跳、
+ * 终态流转、重置），全部用 WHERE 条件做乐观并发控制：返回 1 才算抢占/流转成功，
+ * 避免多实例 worker 同时执行同一任务或重复计数。
+ */
 public interface KbIngestionTaskRepository extends JpaRepository<KbIngestionTask, Long> {
 
+    /** 某文档最近一次入库任务（按 ID 倒序取第一条） */
     Optional<KbIngestionTask> findFirstByDocumentIdOrderByIdDesc(Long documentId);
 
+    /** 某文档最近一次处于指定状态的任务（如取最近一次 FAILED 展示失败原因） */
     Optional<KbIngestionTask> findFirstByDocumentIdAndTaskStatusOrderByIdDesc(Long documentId, String taskStatus);
 
+    /** 某文档指定状态的全部任务（WAITING/PROCESSING 判断是否有任务在跑，防重复提交） */
     List<KbIngestionTask> findByDocumentIdAndTaskStatusOrderByIdDesc(Long documentId, String taskStatus);
 
+    /** 删除某文档的全部入库任务（文档删除时级联清理，物理删除） */
     long deleteByDocumentId(Long documentId);
 
+    /** 按幂等键取任务：同一文档同一版本的解析/索引阶段只创建一条任务，重试时复用 */
     Optional<KbIngestionTask> findByIdempotencyKey(String idempotencyKey);
 
+    /** 按状态升序取任务（先入队的先执行，供队列扫描取候选） */
     List<KbIngestionTask> findByTaskStatusOrderByIdAsc(String taskStatus);
 
+    /** 找出心跳超时的失活 PROCESSING 任务，交由恢复任务接管（重启/宕机场景） */
     @Query("""
             SELECT t FROM KbIngestionTask t
             WHERE t.taskStatus = 'PROCESSING'
@@ -124,6 +138,10 @@ public interface KbIngestionTaskRepository extends JpaRepository<KbIngestionTask
                        @Param("progress") int progress,
                        @Param("processed") int processed);
 
+    /**
+     * 任务成功收尾：PROCESSING → SUCCESS，写入进度 100 与结束时间并释放 worker。
+     * WHERE 带 workerId 所有权校验，返回 0 表示任务已被他人接管，本次收尾应放弃。
+     */
     @Transactional
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""
@@ -146,6 +164,10 @@ public interface KbIngestionTaskRepository extends JpaRepository<KbIngestionTask
                       @Param("processed") int processed,
                       @Param("total") int total);
 
+    /**
+     * 任务失败收尾：PROCESSING → FAILED，记录失败阶段/进度/原因并累加重试计数、释放 worker。
+     * 带 workerId 所有权校验，返回 0 表示任务已被他人接管。
+     */
     @Transactional
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""

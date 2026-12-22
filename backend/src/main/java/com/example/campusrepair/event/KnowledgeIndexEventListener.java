@@ -48,12 +48,22 @@ public class KnowledgeIndexEventListener {
     /** true = 已有重建排队或进行中；后续事件只置位不重复提交任务 */
     private final AtomicBoolean pending = new AtomicBoolean(false);
 
+    /**
+     * 知识变更后触发索引重建调度。
+     * 事件以 AFTER_COMMIT 相位送达：事务提交后才执行，回滚则不投递，
+     * 因此监听器读到的一定是已落库的审核/下线/删除最终状态。
+     * 实际重建由 scheduleRebuild 合并调度到后台单线程，不阻塞管理员 HTTP 请求。
+     */
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void onKnowledgeChanged(KnowledgeChangedEvent event) {
         log.info("知识条目 {} {} 已提交，触发向量索引重建", event.knowledgeId(), event.action());
         scheduleRebuild();
     }
 
+    /**
+     * 应用就绪后全量同步 Chroma 向量库（与内存缓存并行的第二套索引）。
+     * 异步提交到同一单线程池执行，不阻塞启动流程；Chroma 未启用时内部直接跳过。
+     */
     @EventListener(ApplicationReadyEvent.class)
     public void syncChromaOnStartup() {
         try {
@@ -69,6 +79,7 @@ public class KnowledgeIndexEventListener {
         }
     }
 
+    /** 按 enabled/success 分支记录 Chroma 同步结果，区分"未启用跳过"与"同步失败"两种日志口径 */
     private void logChromaSyncResult(Map<String, Object> result) {
         if (!Boolean.TRUE.equals(result.get("enabled"))) {
             log.info("Chroma 未启用，跳过索引同步");
@@ -108,6 +119,7 @@ public class KnowledgeIndexEventListener {
         }
     }
 
+    /** 应用关闭时中断后台重建线程；此时提交任务会抛 RejectedExecutionException，由调用方兜底 */
     @PreDestroy
     public void shutdown() {
         executor.shutdownNow();

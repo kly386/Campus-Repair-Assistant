@@ -10,12 +10,25 @@ import java.util.List;
 
 /**
  * 文档入库任务幂等 key 与内容哈希工具。
+ *
+ * <p>幂等键是入库管道防重复的核心：parseKey 保证同一文档版本只有一个解析任务，
+ * indexKey 以“文档+版本+标题+模型+已审核分块内容指纹”保证同一索引状态重复提交复用同一任务，
+ * 内容/标题/模型任一变化即生成新 key 触发重建。工具方法（effectiveContent/sha256/truncate）
+ * 供解析、审核、索引各阶段统一计算分块有效内容与摘要。
  */
 public final class IngestionTaskKeys {
 
     private IngestionTaskKeys() {
     }
 
+    /**
+     * 解析任务幂等 key：文档 + 版本，构成 "parse:{documentId}:v{version}"。
+     * 同一文档版本重复上传/重试都命中同一行，配合 kb_ingestion_task.idempotency_key 唯一索引防重。
+     *
+     * @param documentId 文档 id
+     * @param version 文档版本，null 按 1 处理
+     * @return 解析任务幂等键
+     */
     public static String parseKey(Long documentId, Integer version) {
         int v = version == null ? 1 : version;
         return "parse:" + documentId + ":v" + v;
@@ -45,11 +58,19 @@ public final class IngestionTaskKeys {
         return "index:" + document.getId() + ":v" + v + ":" + fingerprint;
     }
 
+    /**
+     * 取分块参与索引的有效内容：优先编辑后的 edited_content，否则原始 chunk_content。
+     * 审核阶段改写内容后，索引幂等键随之变化，从而触发向量重建。
+     */
     static String effectiveContent(KbDocumentChunk chunk) {
         String edited = chunk.getEditedContent();
         return edited != null && !edited.isBlank() ? edited : (chunk.getChunkContent() == null ? "" : chunk.getChunkContent());
     }
 
+    /**
+     * UTF-8 文本的 SHA-256 十六进制摘要（null 按空串处理），
+     * 用于分块 content_hash 与索引幂等键指纹。
+     */
     public static String sha256(String content) {
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256")
@@ -64,6 +85,13 @@ public final class IngestionTaskKeys {
         }
     }
 
+    /**
+     * 截断到指定长度，避免超长错误信息写爆 kb_ingestion_task.error_message。
+     *
+     * @param text 原文，null 原样返回
+     * @param max 最大字符数
+     * @return 不超过 max 的文本
+     */
     public static String truncate(String text, int max) {
         if (text == null) {
             return null;

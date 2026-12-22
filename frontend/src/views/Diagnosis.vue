@@ -1,5 +1,7 @@
 <template>
   <div class="diagnosis-layout" :class="{ 'sidebar-collapsed': historyCollapsed }">
+    <!-- 左侧会话侧栏：historyCollapsed 控制整体折叠（窄屏由 syncSidebarForViewport 自动收起），
+         折叠后隐藏品牌区 / 历史列表 / 底部状态，只保留“新建对话”与刷新图标按钮 -->
     <aside class="conversation-sidebar">
       <div class="sidebar-top">
         <div v-if="!historyCollapsed" class="sidebar-brand">
@@ -36,6 +38,7 @@
             <span class="sidebar-history-title">{{ c.title || '未命名会话' }}</span>
             <span class="sidebar-history-preview">{{ c.lastMessagePreview || '暂无消息' }}</span>
             <span class="sidebar-history-time">{{ formatTime(c.lastMessageAt || c.gmtCreate) }}</span>
+            <!-- @click.stop：点“更多”按钮时不能触发外层历史项的 loadConversation -->
             <span class="sidebar-history-actions" @click.stop>
               <el-dropdown trigger="click" @command="(command) => handleHistoryCommand(command, c)">
                 <el-button text circle size="small" title="更多操作"><el-icon><MoreFilled /></el-icon></el-button>
@@ -71,6 +74,7 @@
         </div>
       </div>
       <div class="status-row">
+        <!-- 连接徽标：class 直接绑 wsStatus（connecting / connected / fallback）换配色，文案取自 connText -->
         <span class="conn-badge" :class="wsStatus">
           <i class="dot" />{{ connText }}
         </span>
@@ -122,6 +126,9 @@
               </div>
             </div>
 
+            <!-- 以下 5 条提示条互不排斥，标志位来自后端 meta / done 事件：
+                 lowConfidence=置信度低、needsContext=需补充信息、emergency=有安全风险、
+                 degraded=AI 不可用已降级、aborted=用户主动停止生成 -->
             <div
               v-if="msg.lowConfidence"
               class="notice warn"
@@ -255,6 +262,7 @@
           </template>
         </div>
 
+        <!-- 等待占位气泡：stage='search' 表示还在检索知识库，收到 meta 事件后切到 'generate' 表示生成中 -->
         <div
           v-if="loading"
           class="msg-row assistant"
@@ -298,6 +306,7 @@
         </div>
 
         <div class="input-area">
+          <!-- 隐藏的原生 file input：由“图片”按钮的 pickImage() 以 click() 触发，选完在 onImageSelected 上传 -->
           <input ref="imageInputRef" type="file" accept="image/*" style="display:none" @change="onImageSelected" />
           <el-button
             class="tool-btn"
@@ -334,6 +343,8 @@
           >
             发送
           </el-button>
+          <!-- 停止按钮只在实时通道（WS）下出现：SSE 是单向 fetch 流，没有上行通路发 abort，
+               abortRequested 防止重复点击；具体原因见 stopGeneration 的说明 -->
           <el-button
             v-if="loading && activeIsWs"
             type="danger"
@@ -353,6 +364,32 @@
 </template>
 
 <script setup>
+/**
+ * 自助诊断页（学生端 · 维修助手对话）
+ *
+ * 页面职责：以多轮对话方式做宿舍设施故障的自助排查——AI 结合知识库流式给出排查建议，
+ * 支持图片/语音附件、诊断过程提示、历史会话管理、回答反馈与“一键转报修”接力。
+ *
+ * 主要功能区：
+ *   1. 左侧会话侧栏：新建对话、最近对话列表（重命名 / 置顶 / 归档 / 删除）、窄屏自动折叠
+ *   2. 聊天区：气泡消息与流式打字、引用知识库来源（可展开）、追问建议、
+ *      提示条（低置信 / 需补充信息 / 紧急风险 / 降级回复 / 已中止）、热点问题
+ *   3. 输入区：图片上传、语音录制 + 转写、发送、以及仅在实时通道下的“停止生成”
+ *   4. 连接状态徽标：正在连接 / 已连接 / 兼容模式（fallback）
+ *
+ * 调用的后端接口群：
+ *   - 实时通道：WebSocket  `ws(s)://<host>/ws/diagnosis`，子协议 campus-diag.<token>.<指纹>
+ *   - SSE 降级通道：POST /api/knowledge/session/stream（fetch 手动带 Authorization / X-Client-Fingerprint）
+ *   - 同步兜底：POST /knowledge/session（经 axios，baseURL=/api）
+ *   - 会话与消息（../api/knowledge）：listAiConversations、listAiConversationMessages、
+ *     patchAiConversation、deleteAiConversation、feedbackAiConversation
+ *   - 附件与语音（../api/knowledge）：uploadAiAttachment、deleteAiAttachment、
+ *     getAiAttachmentUrl、transcribeAiAudio
+ *   - 页面数据：http.get('/knowledge/hot-questions')、http.get('/knowledge/diagnosis/stats')
+ *   - 反馈（诊断侧）：WS feedback 上行 / PUT /knowledge/session/{id}/solved
+ *   - 转报修：结论写入 sessionStorage('repairHandoff')，URL 只带一次性 nonce 跳 /repair
+ */
+
 import { ref, computed, nextTick, onMounted, onBeforeUnmount } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -362,15 +399,17 @@ import { listAiConversations, listAiConversationMessages, deleteAiConversation, 
 import { getAccessToken, getClientFingerprint } from '../auth/session';
 
 const router = useRouter();
-const question = ref('');
-const questionInputRef = ref(null);
+// ------------------------------ 输入框与聊天区状态 ------------------------------
+const question = ref('');              // 输入框内容，ask() 成功入队后立即清空
+const questionInputRef = ref(null);    // 用于语音转写 / 占位建议后自动聚焦
 
-const loading = ref(false);
-const stage = ref('search');
-const chatAreaRef = ref(null);
-const hotQuestions = ref([]);
-const stats = ref({ total: 0, feedback: 0, solvedRate: 0, aborted: 0 });
+const loading = ref(false);            // 是否有进行中的问答（控制输入禁用与占位气泡）
+const stage = ref('search');           // search=检索知识库中，generate=生成回答中（meta 事件推进）
+const chatAreaRef = ref(null);         // 聊天滚动容器，scrollBottom 靠它
+const hotQuestions = ref([]);          // 热门问题快捷入口，点击等价于 ask(item.question)
+const stats = ref({ total: 0, feedback: 0, solvedRate: 0, aborted: 0 }); // 顶部统计条
 
+// ------------------------------ 侧栏与会话历史 ------------------------------
 const historyOpen = ref(false); // 兼容旧逻辑
 const historyCollapsed = ref(false);
 const historyLoading = ref(false);
@@ -384,24 +423,28 @@ function syncSidebarForViewport(event) {
   }
 }
 
+// ------------------------------ 图片 / 附件状态 ------------------------------
 const imageInputRef = ref(null);
 const uploadingImage = ref(false);
-const pendingAttachmentIds = ref([]);
-const pendingAttachments = ref([]);
+const pendingAttachmentIds = ref([]);   // 随下一条消息一起提交的附件 id 列表
+const pendingAttachments = ref([]);     // 与上面一一对应的展示信息（文件名 / 类型 / 预览地址）
 // 本地图片预览用的 object URL，组件卸载时统一释放，避免内存泄漏
 const objectUrls = new Set();
+/** 为本地 File 生成预览地址并登记，卸载时批量 revoke */
 function makePreviewUrl(file) {
   if (!file || typeof URL === 'undefined' || !URL.createObjectURL) return '';
   const url = URL.createObjectURL(file);
   objectUrls.add(url);
   return url;
 }
+/** 释放单个预览地址（删除附件、发送后清理时调用），未登记过的直接忽略 */
 function revokePreviewUrl(url) {
   if (!url || !objectUrls.has(url)) return;
   try { URL.revokeObjectURL(url); } catch (_) {}
   objectUrls.delete(url);
 }
 
+// ------------------------------ 语音录制状态 ------------------------------
 const recording = ref(false);
 const transcribing = ref(false);
 let mediaRecorder = null;
@@ -409,23 +452,27 @@ let voiceChunks = [];
 let voiceStream = null;
 let voiceTimer = null;
 
-const VOICE_MAX_MS = 60000;
+const VOICE_MAX_MS = 60000; // 单次录音上限 60 秒，到点自动停止并转写
 
+/** 停止并释放麦克风轨道（录音结束 / 出错 / 卸载时都必须调用，否则红点不会消失） */
 function stopVoiceStream() {
   try { voiceStream?.getTracks().forEach(t => t.stop()); } catch (_) {}
   voiceStream = null;
 }
 
+/** 清掉 60 秒自动停止的定时器 */
 function clearVoiceTimer() {
   if (voiceTimer) { clearTimeout(voiceTimer); voiceTimer = null; }
 }
 
+/** 按浏览器支持度挑一个 MediaRecorder 可用的音频 MIME，全不支持则返回空串走默认 */
 function pickAudioMime() {
   if (typeof MediaRecorder === 'undefined' || !MediaRecorder.isTypeSupported) return '';
   const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
   return candidates.find(t => MediaRecorder.isTypeSupported(t)) || '';
 }
 
+/** 由 MIME 推导落盘扩展名，转写接口按扩展名识别格式 */
 function extForMime(mime) {
   const m = (mime || '').toLowerCase();
   if (m.includes('mp4')) return 'm4a';
@@ -433,6 +480,14 @@ function extForMime(mime) {
   return 'webm';
 }
 
+/**
+ * 语音录制总开关（录音 / 停止 二合一）。
+ * 录音中：清定时器 → mediaRecorder.stop()，后续逻辑全在 onstop 里。
+ * 未录音：申请麦克风 → 建 MediaRecorder → 挂 dataavailable/error/stop 回调 → 开始录音并起 60s 定时器。
+ * onstop 时把分片合成 Blob 打包成 File，调 transcribeAiAudio 转写：
+ *   成功 → 文本追加进输入框让用户确认后再发；
+ *   失败但后端返回了 attachmentId → 音频留作待发附件，并提示重录/打字。
+ */
 async function toggleVoice() {
   if (recording.value) {
     clearVoiceTimer();
@@ -515,6 +570,7 @@ function isPlaceholderSuggestion(text) {
   return /^其他/.test(t) && /(补充|描述)/.test(t);
 }
 
+/** 点选追问建议：占位类建议不发送（改为聚焦输入框），其余直接当作问题发送 */
 function chooseSuggestion(text) {
   if (isPlaceholderSuggestion(text)) {
     nextTick(() => questionInputRef.value?.focus?.());
@@ -524,12 +580,16 @@ function chooseSuggestion(text) {
   ask(text);
 }
 
+/** 触发隐藏的 <input type="file">，实际选文件由 onImageSelected 处理 */
 function pickImage() {
   imageInputRef.value?.click();
 }
 
-
-
+/**
+ * 从待发列表里移除一个附件（模板上 tag 的关闭按钮）：
+ * 本地同步移除 id 与展示信息 → 释放预览 URL → 调 deleteAiAttachment 通知后端清理，
+ * 后端删除失败也不影响本地移除（静默忽略）。
+ */
 async function removePendingAttachment(att) {
   if (!att?.id) return;
   revokePreviewUrl(att.previewUrl);
@@ -538,6 +598,7 @@ async function removePendingAttachment(att) {
   try { await deleteAiAttachment(att.id); } catch (_) {}
 }
 
+/** 懒加载附件缩略图：历史消息只有附件 id，向后台换取 MinIO 临时 URL 后缓存在 att._url。 */
 async function previewAttachment(att) {
   if (!att?.id) return;
   if (att.previewUrl || att._url) return;
@@ -549,6 +610,7 @@ async function previewAttachment(att) {
     ElMessage.warning('\u65e0\u6cd5\u83b7\u53d6\u9884\u89c8\u5730\u5740\uff0c\u8bf7\u68c0\u67e5 MinIO \u914d\u7f6e');
   }
 }
+/** 点击附件打开原图/原音频：本地预览优先，历史附件按需向后端换取 URL 后新窗口打开。 */
 async function openAttachment(att) {
   if (!att?.id) return;
   if (att.previewUrl) { window.open(att.previewUrl, '_blank'); return; }
@@ -560,6 +622,7 @@ async function openAttachment(att) {
     ElMessage.warning('\u65e0\u6cd5\u83b7\u53d6\u9644\u4ef6\u5730\u5740\uff0c\u8bf7\u68c0\u67e5 MinIO \u914d\u7f6e');
   }
 }
+/** 图片选择后上传附件：成功后记入待发列表并生成预览；输入框为空时自动补一句引导语。 */
 async function onImageSelected(e) {
   const file = e?.target?.files?.[0];
   if (!file) return;
@@ -590,6 +653,7 @@ async function onImageSelected(e) {
 
 
 
+/** 加载当前用户的 AI 会话历史列表。 */
 async function loadHistory() {
   historyLoading.value = true;
   try {
@@ -601,10 +665,12 @@ async function loadHistory() {
     historyLoading.value = false;
   }
 }
+/** 打开历史会话面板并刷新列表。 */
 async function openHistory() {
   historyOpen.value = true;
   await loadHistory();
 }
+/** 会话卡片更多操作分发：重命名/置顶/归档/删除。 */
 async function handleHistoryCommand(command, conversation) {
   if (command === 'rename') return renameConversation(conversation);
   if (command === 'pin') return togglePin(conversation);
@@ -612,6 +678,7 @@ async function handleHistoryCommand(command, conversation) {
   if (command === 'delete') return removeConversation(conversation);
 }
 
+/** 时间显示格式化，非法时间原样返回。 */
 function formatTime(v) {
   if (!v) return '';
   const d = new Date(v);
@@ -619,12 +686,14 @@ function formatTime(v) {
   return d.toLocaleString();
 }
 
+/** 新建会话：换新 conversationId、清空消息为欢迎语并关闭历史面板。 */
 function startNewConversation() {
   conversationId.value = makeConversationId();
   messages.value = [{ role: 'system', text: '新会话已创建，请描述你遇到的设备问题。' }];
   historyOpen.value = false;
 }
 
+/** 重命名历史会话（输入新标题后 PATCH 后端）。 */
 async function renameConversation(c) {
   if (!c?.id) return;
   try {
@@ -641,6 +710,7 @@ async function renameConversation(c) {
     ElMessage.success('已重命名');
   } catch (_) {}
 }
+/** 切换会话置顶状态。 */
 async function togglePin(c) {
   if (!c?.id) return;
   try {
@@ -652,6 +722,7 @@ async function togglePin(c) {
     ElMessage.warning('操作失败');
   }
 }
+/** 切换会话归档状态。 */
 async function toggleArchive(c) {
   if (!c?.id) return;
   try {
@@ -663,6 +734,7 @@ async function toggleArchive(c) {
     ElMessage.warning('操作失败');
   }
 }
+/** 删除历史会话并从列表移除。 */
 async function removeConversation(c) {
   if (!c?.id) return;
   try {
@@ -673,6 +745,7 @@ async function removeConversation(c) {
     ElMessage.warning('删除失败');
   }
 }
+/** 打开一条历史会话：拉取消息并还原为页面消息结构（含引用/反馈/诊断模式/报修接力字段）。 */
 async function loadConversation(c) {
   if (!c?.id) return;
   historyLoading.value = true;
@@ -739,6 +812,8 @@ const wsStatus = ref('connecting'); // connecting | connected | fallback
 const wsRetries = ref(0);
 const conversationId = ref('');
 let reconnectTimer = null;
+let heartbeatTimer = null; // 心跳发送定时器（每 20s 发一次 ping）
+let pongTimer = null;      // 发出 ping 后等 pong 的超时定时器（8s 收不到就判定假死）
 let activeMsg = null;
 let doneResolve = null;
 let doneReject = null;
@@ -759,6 +834,7 @@ const messages = ref([
   { role: 'system', text: '您好！我是维修小助手，只解答宿舍设施维修问题。请描述您遇到的情况，我会实时分析并给出建议。' }
 ]);
 
+/** 滚动聊天区到底部（等 DOM 更新后执行）。 */
 function scrollBottom() {
   nextTick(() => {
     if (chatAreaRef.value) {
@@ -767,6 +843,7 @@ function scrollBottom() {
   });
 }
 
+/** 把后端检索模式枚举转成中文展示标签。 */
 function searchModeLabel(mode) {
   const m = String(mode || '').trim().toUpperCase();
   if (!m) {return '';}
@@ -792,23 +869,52 @@ function b64url(value) {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+/** 组装握手子协议：campus-diag.<base64url(token)>.<base64url(客户端指纹)>，后端握手拦截器校验登录态。 */
 function buildWsProtocol() {
   return `campus-diag.${b64url(getAccessToken())}.${b64url(getClientFingerprint())}`;
 }
 
+/** 清掉心跳/超时定时器：断线、重连、卸载时都要调用，避免残留定时器操作旧连接 */
+function stopHeartbeat() {
+  if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+  if (pongTimer) { clearTimeout(pongTimer); pongTimer = null; }
+}
+
+/** 连接建立后启动心跳：每 20s 发 ping；8s 内没收到 pong 视为假死，主动断开交给 onclose 重连 */
+function startHeartbeat(socket) {
+  stopHeartbeat();
+  heartbeatTimer = setInterval(() => {
+    if (socket !== ws.value || socket.readyState !== WebSocket.OPEN) {return;}
+    socket.send(JSON.stringify({ type: 'ping' }));
+    // 上一次 ping 还在等 pong 就不重复起计时器
+    if (!pongTimer) {
+      pongTimer = setTimeout(() => {
+        if (socket === ws.value) {socket.close();}
+      }, 8000);
+    }
+  }, 20000);
+}
+
+/** 建立/重建 WebSocket：握手携带 JWT+指纹子协议；已连接/连接中直接复用，断开后由 onclose 触发指数退避重连。 */
 function connectWebSocket() {
   const token = getAccessToken();
   if (!token) {
     wsStatus.value = 'fallback';
     return;
   }
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  // 重复连接保护：已有连接在连接中/已连接时直接复用，不再新建
+  if (ws.value && (ws.value.readyState === WebSocket.CONNECTING || ws.value.readyState === WebSocket.OPEN)) {return;}
+  stopHeartbeat();
   const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
   const socket = new WebSocket(`${scheme}://${location.host}/ws/diagnosis`, [buildWsProtocol()]);
   ws.value = socket;
 
   socket.onopen = () => {
+    if (socket !== ws.value) { socket.close(); return; } // 已被更新的连接取代
     wsStatus.value = 'connected';
     wsRetries.value = 0;
+    startHeartbeat(socket);
   };
 
   socket.onmessage = (event) => {
@@ -818,34 +924,44 @@ function connectWebSocket() {
     } catch {
       return;
     }
+    // pong 只确认心跳，不进业务事件分发
+    if (envelope.type === 'pong') {
+      if (pongTimer) { clearTimeout(pongTimer); pongTimer = null; }
+      return;
+    }
     handleWsEvent(envelope.type, envelope.data || {});
   };
 
   const dropped = () => {
+    if (socket !== ws.value) {return;} // 旧连接迟到的 onclose 不处理，防止重复重连
+    stopHeartbeat();
+    ws.value = null;
     if (intentionalClose) {return;}
     if (doneResolve) {
       doneReject?.(new Error('实时连接中断'));
       clearPending();
     }
     wsStatus.value = 'fallback';
-    // 后端暂时没起来时给两次重连机会，之后稳定走 SSE，不刷屏
-    if (wsRetries.value < 2) {
-      wsRetries.value += 1;
-      reconnectTimer = setTimeout(connectWebSocket, 5000);
-    }
+    // 指数退避重连：1s → 2s → 4s → 8s → 16s，最长 30s；期间问答自动走 SSE 兜底
+    const delay = Math.min(30000, 1000 * 2 ** wsRetries.value);
+    wsRetries.value = Math.min(wsRetries.value + 1, 10);
+    if (reconnectTimer) { clearTimeout(reconnectTimer); }
+    reconnectTimer = setTimeout(() => { reconnectTimer = null; connectWebSocket(); }, delay);
   };
   // onerror 后面一定还会触发 onclose，重连逻辑只放在 onclose，避免重复连接
   socket.onerror = () => {
-    wsStatus.value = 'fallback';
+    if (socket === ws.value) { wsStatus.value = 'fallback'; }
   };
   socket.onclose = dropped;
 }
 
+/** 清空当前问答的 done Promise 引用，避免后续事件误触发上一轮回调。 */
 function clearPending() {
   doneResolve = null;
   doneReject = null;
 }
 
+/** 实时通道是否就绪：状态已连接且底层 socket 处于 OPEN。 */
 function isWsReady() {
   return wsStatus.value === 'connected' && ws.value?.readyState === WebSocket.OPEN;
 }
@@ -916,6 +1032,7 @@ function handleEvent(type, data, msg) {
   }
 }
 
+/** 分发 WS 下行事件：feedback_ack 单独走反馈 Promise；meta/delta/done/aborted 驱动 UI；error 让等待中的 ask 失败。 */
 function handleWsEvent(type, data) {
   if (type === 'feedback_ack') {
     feedbackResolve?.(data);
@@ -937,6 +1054,7 @@ function handleWsEvent(type, data) {
   }
 }
 
+/** 页面挂载：初始化响应式侧栏、生成本次会话 ID、建立实时通道并加载历史会话/热点/统计。 */
 onMounted(async () => {
   sidebarMedia = window.matchMedia('(max-width: 960px)');
   syncSidebarForViewport(sidebarMedia);
@@ -956,11 +1074,13 @@ onMounted(async () => {
   }
 });
 
+/** 页面卸载清理：标记主动关闭，清心跳/重连/中止定时器，关闭 WS，停止录音并释放麦克风与图片预览 URL。 */
 onBeforeUnmount(() => {
   intentionalClose = true;
   sidebarMedia?.removeEventListener?.('change', syncSidebarForViewport);
   sidebarMedia = null;
-  if (reconnectTimer) {clearTimeout(reconnectTimer);}
+  stopHeartbeat();
+  if (reconnectTimer) {clearTimeout(reconnectTimer); reconnectTimer = null;}
   if (abortTimer) {clearTimeout(abortTimer);}
   if (ws.value) {ws.value.close();}
   ws.value = null;
@@ -1190,6 +1310,7 @@ function fallbackSync(q, msg, attachmentIds = null) {
     .finally(() => finishMessage(msg));
 }
 
+/** 收尾助手消息：停止流式动画、标记 done 并滚到底部。 */
 function finishMessage(msg) {
   msg.streaming = false;
   msg.done = true;

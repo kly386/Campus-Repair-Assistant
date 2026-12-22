@@ -22,6 +22,13 @@ import java.util.Map;
  *
  * Protocol: campus-diag.<base64url(access_token)>.<base64url(client_fp)>
  * Validation path matches HTTP AuthInterceptor: JwtUtil.parse + TokenSessionService.validateAccess.
+ *
+ * <p>握手鉴权拦截器：/ws/diagnosis 升级请求到达时校验客户端随 Sec-WebSocket-Protocol
+ * 上报的登录态（token + 客户端指纹），校验通过才允许建立 WebSocket 连接。
+ * <p>鉴权结果（userId / sessionId / token / 指纹摘要）写入握手 attributes，
+ * 供 DiagnosisWebSocketHandler 在每条消息上做持续校验（P1-6）复用。
+ * <p>校验路径与 HTTP 的 AuthInterceptor 完全一致（JwtUtil.parse + TokenSessionService.validateAccess），
+ * 失败返回 401 并通过 X-WS-Error 响应头带回原因。
  */
 @Slf4j
 @Component
@@ -37,6 +44,13 @@ public class DiagnosisHandshakeInterceptor implements HandshakeInterceptor {
     private final JwtUtil jwtUtil;
     private final TokenSessionService tokenSessionService;
 
+    /**
+     * 握手前鉴权：从 Sec-WebSocket-Protocol 中取出 campus-diag.* 协议，
+     * base64url 解出 access_token 与客户端指纹，解析 JWT 并用指纹摘要校验会话有效性。
+     *
+     * <p>成功：把 userId/sessionId/token/指纹摘要放入 attributes 并按 RFC6455 回显所选协议，返回 true；
+     * 失败（缺协议、格式错、token 过期、会话被踢）：置 401 + X-WS-Error，返回 false 拒绝握手。
+     */
     @Override
     public boolean beforeHandshake(ServerHttpRequest request, ServerHttpResponse response,
                                    WebSocketHandler wsHandler, Map<String, Object> attributes) {
@@ -85,6 +99,9 @@ public class DiagnosisHandshakeInterceptor implements HandshakeInterceptor {
         }
     }
 
+    /**
+     * 握手完成后回调：本类无需清理或补写响应头，空实现。
+     */
     @Override
     public void afterHandshake(ServerHttpRequest request, ServerHttpResponse response,
                                WebSocketHandler wsHandler, Exception exception) {

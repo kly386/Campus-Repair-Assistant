@@ -15,9 +15,12 @@ import java.util.List;
  */
 public interface KnowledgeStepRepository extends JpaRepository<KnowledgeStep, Long> {
 
+    /** 某知识条目的全部步骤按 step_order 升序（详情展示、诊断答案组装步骤用） */
     List<KnowledgeStep> findByKnowledgeIdOrderByStepOrderAsc(Long knowledgeId);
 
+    /** 删除某知识条目的全部步骤（编辑时"先删后插"重建，须在事务内调用） */
     void deleteByKnowledgeId(Long knowledgeId);
 
+    /** 批量取多条知识的步骤，先按知识 ID 再按步骤顺序排列 */
     List<KnowledgeStep> findByKnowledgeIdInOrderByKnowledgeIdAscStepOrderAsc(List<Long> knowledgeIds);
 }

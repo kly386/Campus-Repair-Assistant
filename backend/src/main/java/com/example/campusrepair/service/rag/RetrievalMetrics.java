@@ -28,6 +28,10 @@ public final class RetrievalMetrics {
             relevantRanks = List.copyOf(relevantRanks);
         }
 
+        /**
+         * 计算本用例在 K 下的 Hit@K / Recall@K / MRR@K / nDCG@K；
+         * 只统计排名 <= K 的相关结果，MRR 取首个相关结果排名的倒数。
+         */
         public AtK at(int k) {
             if (k <= 0 || totalRelevant <= 0) {
                 return new AtK(k, 0.0, 0.0, 0.0, 0.0);
@@ -55,9 +59,11 @@ public final class RetrievalMetrics {
         }
     }
 
+    /** 指定 K 下的单用例指标；k<=0 或无相关结果时全部为 0。 */
     public record AtK(int k, double hit, double recall, double mrr, double ndcg) {
     }
 
+    /** 一组用例的算术平均聚合结果（count 为用例数，各指标为均值）。 */
     public record Aggregate(int count, double top1, double hit, double recall, double mrr, double ndcg) {
     }
 

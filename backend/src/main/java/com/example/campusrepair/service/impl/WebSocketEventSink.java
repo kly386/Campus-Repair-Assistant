@@ -30,11 +30,13 @@ public class WebSocketEventSink implements DiagnosisEventSink {
 
     private final ConcurrentWebSocketSessionDecorator session;
 
+/** 包装原生 WS 会话：发送超时 30s、缓冲上限 512KB，超出限制时由装饰器快速失败，防止慢客户端拖住诊断线程。 */
     public WebSocketEventSink(WebSocketSession session) {
         this.session = new ConcurrentWebSocketSessionDecorator(
                 session, SEND_TIME_LIMIT_MS, BUFFER_SIZE_LIMIT);
     }
 
+/** 发送一条下行事件：连接已关闭直接丢弃；统一包成 {"type":event,"data":data} JSON（data 为 null 用空对象），发送失败只记 warn 不中断诊断。 */
     @Override
     public void emit(String event, Object data) {
         if (!session.isOpen()) {
@@ -50,6 +52,7 @@ public class WebSocketEventSink implements DiagnosisEventSink {
         }
     }
 
+/** 诊断流结束时不主动关闭 WebSocket：前端收到 done 事件后自行收尾，连接继续复用。 */
     @Override
     public void complete() {
         // WebSocket 由前端根据 done 事件自行判断结束，服务端不主动关闭连接

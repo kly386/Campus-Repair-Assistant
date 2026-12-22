@@ -21,6 +21,7 @@ import java.time.LocalDateTime;
 @Data
 public class DiagnosisSession {
 
+    /** 主键 ID（数据库自增） */
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -66,9 +67,11 @@ public class DiagnosisSession {
     @Column(name = "aborted", nullable = false)
     private Boolean aborted;
 
+    /** 记录创建时间（提问时刻） */
     @Column(name = "gmt_create")
     private LocalDateTime gmtCreate;
 
+    /** 最后修改时间（如反馈自助解决状态时更新） */
     @Column(name = "gmt_modified")
     private LocalDateTime gmtModified;
 }

@@ -8,6 +8,8 @@ import lombok.Data;
  *
  * @Description id 仅用于编辑回显，不作为客户端指定主键的依据；
  *              服务端按 knowledgeId + stepOrder 重建步骤。
+ *              作为 KnowledgeSaveRequest.steps 的元素参与 @Valid 级联校验，
+ *              instruction / successCriteria 受 @Size 限长。
  * @Author 闵娟
  * @Date 2026-12-01
  * @Version 1.0
