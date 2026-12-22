@@ -91,7 +91,7 @@ import {
 } from '../api/files';
 import { fileMd5 } from '../utils/md5';
 
-const CHUNK_SIZE = 5 * 1024 * 1024; // 5MB ——【要点·分片大小】5MB/片，100MB=20 片；与 md5.js 指纹分块(2MB)是两回事，互不影响
+const CHUNK_SIZE = 5 * 1024 * 1024; // 5MB ——【分片大小】5MB/片，100MB=20 片；与 md5.js 指纹分块(2MB)是两回事，互不影响
 
 /* ---------- 小文件批量上传 ---------- */
 const orderId = ref(null);
@@ -107,7 +107,7 @@ async function doBatchUpload() {
   smallUploading.value = true;
   try {
     // 上传前先算指纹并问服务端：命中的文件零字节秒传，只把未命中的交给批量上传
-    // 【要点·小文件秒传】115行 fileMd5 → 116行 POST /files/instant/check → 命中只插元数据(118行计数)，126行才批量传未命中的
+    // 【小文件秒传】115行 fileMd5 → 116行 POST /files/instant/check → 命中只插元数据(118行计数)，126行才批量传未命中的
     const pending = [];
     let instantCount = 0;
     let savedBytes = 0;
@@ -147,7 +147,7 @@ const bigOrderId = ref(null); // 大文件卡片自己的工单ID，不再借用
 let bigPaused = false;            // 暂停标志：在分片间生效（分片级暂停）
 // 断点状态：uploadId 对应后端/MinIO 的分片会话，nextIndex 是下一个待传分片下标。
 // 二者只要在进程内存活，重启上传即可从断点继续，已传分片全部跳过。
-// 【要点·断点三层】前端只记 uploadId+bigNextIndex(151-152行)；分片本体在 MinIO；后端 file_object 表兜底——各管一段
+// 【断点三层】前端只记 uploadId+bigNextIndex(151-152行)；分片本体在 MinIO；后端 file_object 表兜底——各管一段
 const bigUploadId = ref(null);
 const bigNextIndex = ref(1);
 // 整文件指纹：首次上传前算一次，秒传检测与合并回传复用，断点续传时不必重算
@@ -172,7 +172,7 @@ function pauseBigUpload() {
 }
 
 /**
- * 【要点·分片主流程】doChunkUpload = 秒传检测 → init → 逐片传 → complete 合并（四步）：
+ * 【分片主流程】doChunkUpload = 秒传检测 → init → 逐片传 → complete 合并（四步）：
  * ① 首次进：193行 fileMd5（2MB 增量算，不占内存）→ 194行 checkInstant 命中即秒传返回，一个字节不传；
  * ② 203行 initMultipart 拿 uploadId 存 bigUploadId；续传时(190行 有 uploadId)跳过①②直接从断点传；
  * ③ 209行循环：分片从1编号，210行 bigPaused 在片间生效记断点，218行 uploadChunk 逐片上传；

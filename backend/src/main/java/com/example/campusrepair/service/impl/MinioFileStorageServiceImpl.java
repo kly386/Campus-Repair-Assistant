@@ -199,7 +199,7 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
     /** ============================== 大文件：分片上传 ============================== */
 
     /**
-     * 【要点·分片会话与断点】218行 内存 Map put + 222行 file_object.upload_id 列 INSERT 双写会话，重启/换实例由 resolveObjectKey(238行) 反查还原；
+     * 【分片会话与断点】218行 内存 Map put + 222行 file_object.upload_id 列 INSERT 双写会话，重启/换实例由 resolveObjectKey(238行) 反查还原；
      * 断点三层各管一段：前端只记 uploadId+下标，分片本体在 MinIO multipart（listParts 可查），后端表兜底。
      * order_id、file_size 留空 = 半成品行，不会混进工单列表，合并时 UPDATE 转正（367行）。
      */
@@ -253,9 +253,9 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
     }
 
     /**
-     * 【要点·分片校验】267行 编号越界（S3 要求 1~10000）→ 271行 validateChunk 单片大小校验 → 274行 uploadPart 拿 eTag 返回。
+     * 【分片校验】267行 编号越界（S3 要求 1~10000）→ 271行 validateChunk 单片大小校验 → 274行 uploadPart 拿 eTag 返回。
      * 没有做"逐片 MD5 比对"，防线是 eTag + 合并后大小/魔数校验 + 前端失败重试三层。
-     * 【要点·幂等】partNumber(chunkIndex) 就在 279行，同一 partNumber 重传 = 覆盖，天然幂等，乱序/重试都安全。
+     * 【幂等】partNumber(chunkIndex) 就在 279行，同一 partNumber 重传 = 覆盖，天然幂等，乱序/重试都安全。
      */
     @Override
     public Map<String, Object> uploadMultipartChunk(String uploadId, int chunkIndex, MultipartFile chunk) {
@@ -290,9 +290,9 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
     }
 
     /**
-     * 【要点·乱序如何重组】应用层不自己拼字节：308行起循环分页 listParts 拉全部 (partNumber, eTag) 清单，
+     * 【乱序如何重组】应用层不自己拼字节：308行起循环分页 listParts 拉全部 (partNumber, eTag) 清单，
      * 329行交给 MinIO 按 partNumber 排序原子合并——所以前端乱序/并发/断点补传结果都正确。
-     * 【要点·合并后防线】342行 headObject 读真实大小（不信客户端报的）→ 355行 range bytes=0-31 读头 32 字节做魔数校验（防分片通道绕过小文件校验）。
+     * 【合并后防线】342行 headObject 读真实大小（不信客户端报的）→ 355行 range bytes=0-31 读头 32 字节做魔数校验（防分片通道绕过小文件校验）。
      * 367行 UPDATE 把 init 预落的半成品行转正（补 file_size/order_id/md5）。
      */
     @Override
@@ -388,7 +388,7 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
     /** ============================== 秒传 / 去重 ============================== */
 
     /**
-     * 【要点·秒传与去重】前端先算整个文件 MD5（2MB 分块增量）→ 本方法：
+     * 【秒传与去重】前端先算整个文件 MD5（2MB 分块增量）→ 本方法：
      * 400行 normalizeMd5（只收 32 位十六进制，防注入）→ 411行查"同 MD5 且物理对象还在"的最早一条 →
      * 419行 headObject 回源确认（库里有记录不代表桶里有，防秒传出坏链接）→
      * 440行只插一行元数据（file_type=instant），复用同一 objectKey，物理文件一个字节不复制 = 去重。
@@ -480,7 +480,7 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
     /** ============================== 删除 ============================== */
 
     /**
-     * 【要点·删除与秒传互保】496行 countByObjectKeyAndIdNot 引用计数：秒传共享同一 objectKey 多行元数据，
+     * 【删除与秒传互保】496行 countByObjectKeyAndIdNot 引用计数：秒传共享同一 objectKey 多行元数据，
      * 删一条只删元数据（497行），引用归零才删物理对象（异常吞掉只记日志）——别的工单下载不受影响。
      * 492行 assertFileReadable 归属校验（学生只能删自己工单附件）；MinIO 未配置只清元数据不报错。
      */
@@ -522,7 +522,7 @@ public class MinioFileStorageServiceImpl implements FileStorageService {
     /** ============================== 下载 ============================== */
 
     /**
-     * 【要点·下载安全】私有桶 + 预签名 URL（S3 签发，过期秒数取 application.properties 的 file.minio.url-expire-seconds，默认 1800），
+     * 【下载安全】私有桶 + 预签名 URL（S3 签发，过期秒数取 application.properties 的 file.minio.url-expire-seconds，默认 1800），
      * 不暴露裸 MinIO 地址；校验走 assertFileReadable（FileAccessGuard 读规则统一入口）。
      */
     @Override
