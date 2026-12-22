@@ -30,7 +30,8 @@ import java.util.Set;
 
 /**
  * 状态机与进度跟踪实现。
- *
+ *1. **工单进度**：状态流转、派单、改约、状态时间线。
+ * 2. **通知读取**：通知列表与未读数、单条已读、全部已读。
  * <p>状态变更使用数据库行锁串行执行，并通过 expectedVersion 和 requestKey 双重防护，
  * 保证非法流转被拒绝、重复请求不产生重复日志、并发更新不会覆盖。</p>
  */
@@ -47,16 +48,19 @@ public class OrderProgressServiceImpl implements OrderProgressService {
     private final RepairOrderRepository repairOrderRepository;
     private final OrderStatusLogRepository statusLogRepository;
     private final NotificationRepository notificationRepository;
-    private final StreamEventPublisher streamEventPublisher;
+    private final StreamEventPublisher streamEventPublisher;//状态流事件
 
     @Override
     @Transactional(readOnly = true)
+    //查询我的工单
     public List<RepairOrder> myOrders() {
         Long userId = requireUserId();
         Set<String> roles = AuthContext.roles();
+        //管理员可查看所有未删除工单
         if (roles.contains(ROLE_ADMIN)) {
             return repairOrderRepository.findByIsDeletedFalseOrderByGmtCreateDesc();
         }
+        //维修师傅查询分配给自己的工单
         if (roles.contains(ROLE_WORKER)) {
             return repairOrderRepository.findByWorkerId(userId).stream()
                     .filter(order -> !Boolean.TRUE.equals(order.getIsDeleted()))
@@ -67,6 +71,7 @@ public class OrderProgressServiceImpl implements OrderProgressService {
 
     @Override
     @Transactional(readOnly = true)
+    //穿工单进度
     public OrderProgressResponse progress(Long orderId) {
         RepairOrder order = requireVisibleOrder(orderId);
         OrderStatus current = OrderStatus.fromCode(order.getStatus());
@@ -74,7 +79,7 @@ public class OrderProgressServiceImpl implements OrderProgressService {
                 buildTimeline(order));
     }
 
-    /**
+    /**组装工单时间线
      * 读取完整时间线，并在缺少创建日志的旧数据上补一个创建节点，
      * 保证前端始终能看到「创建工单 → 当前状态」的完整链路。
      */
@@ -87,7 +92,7 @@ public class OrderProgressServiceImpl implements OrderProgressService {
         }
         return timeline;
     }
-
+    //构造 “创建工单” 的临时时间线节点。
     private OrderStatusLog creationLog(RepairOrder order) {
         OrderStatusLog log = new OrderStatusLog();
         log.setOrderId(order.getId());
@@ -101,6 +106,7 @@ public class OrderProgressServiceImpl implements OrderProgressService {
 
     @Override
     @Transactional
+    //状态变更的核心方法
     public RepairOrder transition(Long orderId, OrderStatusTransitionRequest request) {
         Long operatorId = requireUserId();
         RepairOrder order = repairOrderRepository.findByIdForUpdate(orderId)
@@ -177,6 +183,7 @@ public class OrderProgressServiceImpl implements OrderProgressService {
 
     @Override
     @Transactional
+    //登记派单
     public void recordAssignment(Long orderId, Long workerId, String reason, String requestKey) {
         if (workerId == null || !StringUtils.hasText(requestKey)) {
             throw AuthException.badRequest("派单成功但缺少师傅或幂等键");
@@ -192,6 +199,7 @@ public class OrderProgressServiceImpl implements OrderProgressService {
         }
         LocalDateTime now = LocalDateTime.now();
         OrderStatusLog statusLog = new OrderStatusLog();
+        //记录SUBMITTED → ASSIGNED
         statusLog.setOrderId(orderId);
         statusLog.setFromStatus(OrderStatus.SUBMITTED.name());
         statusLog.setToStatus(OrderStatus.ASSIGNED.name());
@@ -201,11 +209,13 @@ public class OrderProgressServiceImpl implements OrderProgressService {
         statusLog.setGmtCreate(now);
         statusLog.setGmtModified(now);
         statusLogRepository.save(statusLog);
+        //给学生和师傅产生派单通知
         notifyParticipants(order, OrderStatus.SUBMITTED, OrderStatus.ASSIGNED, now);
     }
 
     @Override
     @Transactional
+    //登记改约
     public void recordReschedule(Long orderId, String fromStatus, String toStatus,
                                  String remark, String requestKey) {
         if (!StringUtils.hasText(fromStatus) || !StringUtils.hasText(toStatus)
@@ -256,6 +266,7 @@ public class OrderProgressServiceImpl implements OrderProgressService {
 
     @Override
     @Transactional(readOnly = true)
+    //读取通知
     public NotificationSummary myNotifications() {
         Long userId = requireUserId();
         List<Notification> items = notificationRepository.findTop50ByUserIdOrderByGmtCreateDescIdDesc(userId);
@@ -265,6 +276,7 @@ public class OrderProgressServiceImpl implements OrderProgressService {
 
     @Override
     @Transactional
+    //单条已读
     public Notification markRead(Long notificationId) {
         Long userId = requireUserId();
         Notification notification = notificationRepository.findById(notificationId)
@@ -283,6 +295,7 @@ public class OrderProgressServiceImpl implements OrderProgressService {
 
     @Override
     @Transactional
+    //全部已读
     public int markAllRead() {
         Long userId = requireUserId();
         return notificationRepository.markAllRead(userId, LocalDateTime.now());
@@ -297,7 +310,7 @@ public class OrderProgressServiceImpl implements OrderProgressService {
         }
         return result;
     }
-
+    //角色操作权限
     private boolean canOperate(RepairOrder order, OrderStatus from, OrderStatus to) {
         Long userId = requireUserId();
         Set<String> roles = AuthContext.roles();
@@ -319,7 +332,7 @@ public class OrderProgressServiceImpl implements OrderProgressService {
         }
         return false;
     }
-
+   //查询并检验工单可见性
     private RepairOrder requireVisibleOrder(Long orderId) {
         RepairOrder order = repairOrderRepository.findById(orderId)
                 .filter(item -> !Boolean.TRUE.equals(item.getIsDeleted()))
@@ -327,7 +340,7 @@ public class OrderProgressServiceImpl implements OrderProgressService {
         requireVisible(order);
         return order;
     }
-
+    //获取当前用户
     private void requireVisible(RepairOrder order) {
         Long userId = requireUserId();
         Set<String> roles = AuthContext.roles();
@@ -343,7 +356,7 @@ public class OrderProgressServiceImpl implements OrderProgressService {
         throw AuthException.forbidden("无权查看该工单",
                 ErrorCode.ORDER_ACCESS_DENIED, "ORDER");
     }
-
+    //产生状态通知
     private void notifyParticipants(RepairOrder order, OrderStatus from, OrderStatus to, LocalDateTime now) {
         Set<Long> recipients = new LinkedHashSet<>();
         if (order.getStudentId() != null) {

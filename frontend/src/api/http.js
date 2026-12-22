@@ -1,3 +1,4 @@
+//负责所有 `/api` 请求、登录凭证、Token 自动刷新、401 处理、请求体加密和错误信息提取。
 import axios from 'axios';
 import {
   clearSession,
@@ -8,6 +9,7 @@ import {
 } from '../auth/session';
 import { encryptRequestBody } from '../security/paramCrypto';
 
+//创建2个axios实例：一个用于普通请求，另一个用于刷新token请求，避免刷新时被拦截器干扰
 const http = axios.create({ baseURL: '/api', timeout: 20000 });
 const refreshClient = axios.create({ baseURL: '/api', timeout: 20000 });
 
@@ -22,7 +24,9 @@ export function bindRouter(value) {
   router = value;
 }
 
-/** 刷新 Token 后由 main/router 注入动态路由重建逻辑。 */
+/** 刷新 Token 后由 main/router 注入动态路由重建逻辑。 
+ * 刷新后重新拉权限、重建动态菜单 / 路由
+*/
 export function bindRouteRebuilder(rebuilder) {
   routeRebuilder = rebuilder;
 }
@@ -34,7 +38,7 @@ function isLoginRequest(url = '') {
 function isRefreshRequest(url = '') {
   return url.includes('/auth/refresh');
 }
-
+//自动添加请求头
 function withCommonHeaders(config) {
   config.headers = config.headers || {};
   const token = getAccessToken();
@@ -45,7 +49,7 @@ function withCommonHeaders(config) {
   if (pagePath) {config.headers['X-Page-Path'] = pagePath.slice(0, 200);}
   return config;
 }
-
+//Axios 请求拦截器：添加公共请求头、加密请求体
 http.interceptors.request.use(withCommonHeaders);
 http.interceptors.request.use(encryptRequestBody);
 refreshClient.interceptors.request.use(encryptRequestBody);
@@ -63,7 +67,7 @@ async function refreshAccessToken() {
   if (routeRebuilder) {await routeRebuilder();}
   return response.data.data.accessToken;
 }
-
+//单飞刷新token
 function queueRefresh() {
   if (!refreshPromise) {
     refreshPromise = refreshAccessToken().finally(() => {
@@ -72,7 +76,7 @@ function queueRefresh() {
   }
   return refreshPromise;
 }
-
+//防止多个请求同时失败，重复跳转。
 function redirectToLogin() {
   if (redirecting) {return;}
   redirecting = true;
@@ -86,12 +90,13 @@ function redirectToLogin() {
   });
 }
 
+//响应拦截：401自动恢复
 http.interceptors.response.use(
   (response) => response,
   async (error) => {
     const original = error.config || {};
     const status = error.response?.status;
-    const canRefresh = status === 401
+    const canRefresh = status === 401  //响应拦截401错误
       && !original._retry
       && !isLoginRequest(original.url)
       && !isRefreshRequest(original.url)

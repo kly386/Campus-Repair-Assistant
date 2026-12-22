@@ -35,10 +35,10 @@ import java.util.Set;
 public class RbacAdminService {
 
     private static final Set<String> PERMISSION_TYPES = Set.of("MENU", "API", "BUTTON");
-    private static final String BUILTIN_ADMIN_ROLE = "ADMIN";
-    private static final String SUPER_PERMISSION = "*:*";
-    private static final String DEFAULT_LEGACY_ROLE = "STUDENT";
-
+    private static final String BUILTIN_ADMIN_ROLE = "ADMIN";//禁止删除内置admin
+    private static final String SUPER_PERMISSION = "*:*";//禁止删除超级权限
+    private static final String DEFAULT_LEGACY_ROLE = "STUDENT";//没有有效权限的，兼容字段设为student
+    //`Repository`：读写数据库
     private final RoleRepository roleRepository;
     private final PermissionRepository permissionRepository;
     private final UserRepository userRepository;
@@ -64,7 +64,7 @@ public class RbacAdminService {
     /** 新增角色；编码已存在且已软删除时恢复并更新名称/说明。 */
     @Transactional
     public Role createRole(RoleUpsertRequest req, Long operatorId, String ip) {
-        String code = normalizeRoleCode(req.getCode());
+        String code = normalizeRoleCode(req.getCode());//规范化编码
         String name = req.getName().trim();
         String description = trimToNull(req.getDescription());
         Role existing = roleRepository.findByCode(code).orElse(null);
@@ -72,6 +72,7 @@ public class RbacAdminService {
             if (Integer.valueOf(0).equals(existing.getIsDeleted())) {
                 throw AuthException.badRequest("角色编码已存在：" + code);
             }
+            //查到删除的是软删除角色
             existing.setIsDeleted(0);
             existing.setName(name);
             existing.setDescription(description);
@@ -80,6 +81,7 @@ public class RbacAdminService {
                     "恢复并更新角色 " + code, ip);
             return saved;
         }
+        //完全不存在 创建新的role
         Role role = new Role();
         role.setCode(code);
         role.setName(name);
@@ -118,8 +120,8 @@ public class RbacAdminService {
                 .map(UserRole::getUserId)
                 .distinct()
                 .toList();
-        rolePermissionRepository.deleteByRoleId(roleId);
-        userRoleRepository.deleteByRoleId(roleId);
+        rolePermissionRepository.deleteByRoleId(roleId);//删除该角色与权限的关联
+        userRoleRepository.deleteByRoleId(roleId);//删除用户与该角色的关联
         role.setIsDeleted(1);
         roleRepository.save(role);
         int revoked = syncLegacyRoleAndRevoke(affectedUserIds, "ROLE_DELETED");
@@ -133,7 +135,7 @@ public class RbacAdminService {
     @Transactional
     public Permission createPermission(PermissionUpsertRequest req, Long operatorId, String ip) {
         String code = normalizePermissionCode(req.getCode());
-        String type = normalizePermissionType(req.getType());
+        String type = normalizePermissionType(req.getType());//规范化type（只能是menu,api,button）
         Permission existing = permissionRepository.findByCode(code).orElse(null);
         if (existing != null) {
             if (Integer.valueOf(0).equals(existing.getIsDeleted())) {
@@ -210,7 +212,8 @@ public class RbacAdminService {
 
     // ======================== 关联配置 ========================
 
-    /** 替换用户角色集合，并吊销用户全部会话。 */
+    /** 替换用户角色集合，并吊销用户全部会话。
+     * 给用户分配角色*/
     @Transactional
     public void assignUserRoles(Long targetUserId, Set<Long> roleIds, Long operatorId, String ip) {
         User user = userRepository.findByIdAndIsDeleted(targetUserId, 0)
@@ -269,7 +272,7 @@ public class RbacAdminService {
     }
 
     // ======================== 内部辅助 ========================
-
+    //内部使用的 找一个正常角色
     private Role activeRole(Long roleId) {
         return roleRepository.findById(roleId)
                 .filter(r -> Integer.valueOf(0).equals(r.getIsDeleted()))
@@ -295,7 +298,7 @@ public class RbacAdminService {
         permission.setIcon(trimToNull(req.getIcon()));
         permission.setSortNo(req.getSortNo() == null ? 0 : req.getSortNo());
     }
-
+   //防止权限父子关系绕圈
     private void validateParent(Long parentId, String type, Long currentId) {
         if (parentId == null) {
             return;
@@ -318,7 +321,7 @@ public class RbacAdminService {
             cursor = parent.getParentId();
         }
     }
-
+    //删除角色后的收尾
     private int syncLegacyRoleAndRevoke(List<Long> userIds, String reason) {
         int revoked = 0;
         for (Long userId : userIds) {
@@ -340,15 +343,15 @@ public class RbacAdminService {
         }
         return revoked;
     }
-
+    //规范角色编码
     private String normalizeRoleCode(String code) {
         return code == null ? "" : code.trim().toUpperCase();
     }
-
+    //规范权限编码
     private String normalizePermissionCode(String code) {
         return code == null ? "" : code.trim();
     }
-
+    //规范权限类型
     private String normalizePermissionType(String type) {
         String normalized = type == null ? "" : type.trim().toUpperCase();
         if (!PERMISSION_TYPES.contains(normalized)) {
@@ -356,7 +359,7 @@ public class RbacAdminService {
         }
         return normalized;
     }
-
+     //空白转null
     private String trimToNull(String value) {
         if (!StringUtils.hasText(value)) {
             return null;

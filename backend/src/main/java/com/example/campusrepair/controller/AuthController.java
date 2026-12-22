@@ -87,8 +87,8 @@ public class AuthController {
                                           @Valid @RequestBody PasswordLoginRequest req,
                                           HttpServletRequest request) {
         ClientInfo client = RequestUtils.clientInfo(request);
-        rateLimitService.checkLogin(client.ip()); //取出客户端 IP、设备等信息 先按 IP 限流，防止同一个 IP 疯狂试密码
-        return ApiResponse.success(authService.loginByPassword(
+        rateLimitService.checkLogin(client.ip()); //取出客户端 IP、设备等信息 先按 IP 限流，防止同一个IP疯狂试密码
+        return ApiResponse.success(authService.loginByPassword(//调用authService.loginByPassword
                 req.getUsername(), req.getPassword(), req.getCaptchaId(), req.getCaptchaCode(), client));
     }
 

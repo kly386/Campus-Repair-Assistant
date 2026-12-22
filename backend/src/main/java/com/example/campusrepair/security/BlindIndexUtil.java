@@ -6,7 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 
-/**
+/**给敏感字段生成盲索引
  * 盲索引（HMAC-SHA256）：用于加密字段的精确查询。
  * 同一明文 + 同一密钥得到同一索引，但无法从索引反推明文。
  */
@@ -33,7 +33,7 @@ public final class BlindIndexUtil {
             throw new IllegalStateException("盲索引计算失败", e);
         }
     }
-
+   //获取密钥
     private static String resolveKey() {
         return SecurityKeyHolder.dbCryptoKey();
     }

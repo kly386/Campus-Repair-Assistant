@@ -65,28 +65,32 @@ public class EvaluationServiceImpl implements EvaluationService {
     @Transactional
     // 1. 业务提交与 Outbox 同事务
     public OrderEvaluation submit(EvaluationRequest request) {
+        //1.获取当前登录用户
         Long userId = requireUserId();
+        //2.锁定工单
         RepairOrder order = repairOrderRepository.findByIdForUpdate(request.getOrderId())
                 .orElseThrow(() -> AuthException.badRequest("工单不存在或已删除"));
-
+        //3.判断是否完成
         if (!OrderStatus.COMPLETED.name().equals(order.getStatus())) {
             throw AuthException.badRequest("工单完成后才能评价",
                     ErrorCode.EVALUATION_ORDER_NOT_COMPLETED, "ORDER");
         }
         Set<String> roles = AuthContext.roles();
-        //只有已完成工单的学生本人/管理员可评价
+        //4.判断评价权限 只有已完成工单的学生本人/管理员可评价
         boolean admin = roles.contains(ROLE_ADMIN);
         boolean ownerStudent = roles.contains(ROLE_STUDENT) && userId.equals(order.getStudentId());
         if (!admin && !ownerStudent) {
             throw AuthException.forbidden("只能评价自己的工单",
                     ErrorCode.EVALUATION_ACCESS_DENIED, "ORDER");
         }
+        //5.防止重复评级
         if (evaluationRepository.existsByOrderId(order.getId())) {
             throw AuthException.of(HttpStatus.CONFLICT, "该工单已评价，不能重复评价",
                     ErrorCode.EVALUATION_ALREADY_EXISTS, "ORDER", false, null);
         }
 
         LocalDateTime now = LocalDateTime.now();
+        //创建评价
         OrderEvaluation evaluation = new OrderEvaluation();
         evaluation.setOrderId(order.getId());
         evaluation.setStudentId(order.getStudentId());
@@ -116,6 +120,7 @@ public class EvaluationServiceImpl implements EvaluationService {
 
     @Override
     @Transactional(readOnly = true)
+    //查询工单评价
     public OrderEvaluation findByOrder(Long orderId) {
         RepairOrder order = repairOrderRepository.findById(orderId)
                 .filter(item -> !Boolean.TRUE.equals(item.getIsDeleted()))
@@ -126,6 +131,7 @@ public class EvaluationServiceImpl implements EvaluationService {
 
     @Override
     @Transactional(readOnly = true)
+    //查询我的评价
     public List<OrderEvaluation> myEvaluations() {
         Long userId = requireUserId();
         return evaluationRepository.findByStudentIdOrderByGmtCreateDescIdDesc(userId);
@@ -133,6 +139,7 @@ public class EvaluationServiceImpl implements EvaluationService {
 
     @Override
     @Transactional(readOnly = true)
+    //查询待评价
     public List<RepairOrder> pendingOrders() {
         Long userId = requireUserId();
         return repairOrderRepository.findByStudentIdAndIsDeletedFalseOrderByGmtCreateDesc(userId).stream()
@@ -143,6 +150,7 @@ public class EvaluationServiceImpl implements EvaluationService {
 
     @Override
     @Transactional(readOnly = true)
+    //我的知识贡献度
     public List<KnowledgeBase> myKnowledgeCandidates() {
         Long userId = requireUserId();
         return knowledgeBaseRepository.findOrderCandidatesByStudent(userId);

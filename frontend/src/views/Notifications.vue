@@ -55,18 +55,18 @@ const items = ref([]);
 const unreadCount = ref(0);
 const typeFilter = ref('');
 const unreadOnly = ref(false);
-
+//前端过滤
 const visibleItems = computed(() => items.value.filter((item) => {
   if (unreadOnly.value && item.isRead) { return false; }
   if (typeFilter.value && item.type !== typeFilter.value) { return false; }
   return true;
 }));
-
+//工具函数
 function fmtTime(t) { return t ? String(t).replace('T', ' ').slice(0, 16) : '—'; }
 function typeText(v) { return TYPE_TEXT[v] || v || '通知'; }
 function typeTag(v) { return TYPE_TAG[v] || ''; }
 function applyFilter() { /* 过滤由 computed 完成 */ }
-
+//加载通知
 async function load() {
   loading.value = true;
   try {
@@ -79,7 +79,7 @@ async function load() {
     loading.value = false;
   }
 }
-
+//单条已读
 async function markRead(item) {
   if (item.isRead) { return; }
   try {
@@ -90,7 +90,7 @@ async function markRead(item) {
     ElMessage.error(formatApiError(error));
   }
 }
-
+//全部已读
 async function readAll() {
   try {
     await markAllNotificationsRead();
@@ -102,7 +102,7 @@ async function readAll() {
   }
 }
 
-onMounted(load);
+onMounted(load);//加载页面时，初始化通知数据
 </script>
 
 <style scoped>

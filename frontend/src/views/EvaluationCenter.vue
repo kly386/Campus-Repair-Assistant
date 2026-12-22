@@ -1,3 +1,6 @@
+<!-- 1. 查看哪些已完成工单还没评价；
+2. 提交星级和文字评价；
+3. 查看符合条件的评价是否生成了知识候选，以及管理员审核结果。 -->
 <template>
   <div class="evaluation-page">
     <div class="page-header">
@@ -143,6 +146,7 @@ const form = reactive({ score: 5, comment: '' });
 const rateTexts = ['很不满意', '不满意', '一般', '满意', '非常满意'];
 
 function fmtTime(t) { return t ? String(t).replace('T', ' ').slice(0, 16) : '—'; }
+//查询函数
 function orderNoOf(orderId) {
   const order = orderMap.value.get(Number(orderId));
   return order ? order.orderNo : (orderId ? `#${orderId}` : '—');
@@ -198,6 +202,7 @@ async function confirmEvaluate() {
   }
   submitting.value = true;
   try {
+    //提交评价
     await submitEvaluation({
       orderId: currentOrder.value.id,
       score: form.score,
@@ -207,7 +212,7 @@ async function confirmEvaluate() {
     dialogVisible.value = false;
     await loadAll();
     if (form.score >= 4 && currentOrder.value.result) {
-      activeTab.value = 'candidates';
+      activeTab.value = 'candidates';//评价>=4且维修结论为非空，切换到知识候选标签页
     }
   } catch (error) {
     ElMessage.error(formatApiError(error));
@@ -216,7 +221,7 @@ async function confirmEvaluate() {
   }
 }
 
-onMounted(loadAll);
+onMounted(loadAll);//加载页面时，初始化评价数据
 </script>
 
 <style scoped>

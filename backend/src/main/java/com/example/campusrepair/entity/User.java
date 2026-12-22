@@ -39,7 +39,7 @@ public class User {
     /** BCrypt 密码；兼容历史明文，登录成功后自动升级。 */
     @Column(name = "password", nullable = false, length = 100)
     private String password;
-
+    //敏感字段加密
     @Convert(converter = com.example.campusrepair.security.AesStringAttributeConverter.class)
     @Column(name = "real_name", nullable = false, length = 255)
     private String realName;

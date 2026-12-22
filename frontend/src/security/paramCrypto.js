@@ -1,6 +1,9 @@
+//定义需要加密的路径前缀
 const IV_LENGTH = 12;
+//受保护的路径
 const PROTECTED_PREFIXES = ['/auth/', '/orders', '/evaluations', '/admin/users'];
 
+//读取.env文件中的VITE_PARAM_CRYPTO_KEY变量，作为加密密钥
 function configuredKey() {
   return (import.meta.env?.VITE_PARAM_CRYPTO_KEY || '').trim();
 }

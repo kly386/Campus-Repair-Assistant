@@ -21,6 +21,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
+ * 这是服务端的安全核心
  * 接口参数加解密服务：AES-256-GCM，密钥来自 PARAM_CRYPTO_KEY。
  * 信封 JSON：{ cipherText, iv, timestamp, nonce, sign }；
  * sign = HMAC-SHA256(cipherText.iv.timestamp.nonce)，nonce 在 5 分钟窗口内不可重复。
@@ -35,7 +36,7 @@ public class ParamCryptoService {
     private final ObjectMapper objectMapper;
     private final String keyMaterial;
     private final ConcurrentHashMap<String, Long> usedNonces = new ConcurrentHashMap<>();
-
+    //读取spring配置 没有就读取环境变量
     public ParamCryptoService(ObjectMapper objectMapper,
                               @Value("${app.security.param-crypto-key:${PARAM_CRYPTO_KEY:}}") String keyMaterial) {
         this.objectMapper = objectMapper;
@@ -54,6 +55,7 @@ public class ParamCryptoService {
             if (node == null || !node.hasNonNull("cipherText")) {
                 return null;
             }
+            //检查服务器密钥
             if (keyMaterial == null || keyMaterial.isBlank()) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                         "参数已加密，但服务端未配置 PARAM_CRYPTO_KEY");

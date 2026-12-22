@@ -23,14 +23,18 @@ import java.util.Map;
  * 采用「提前扫描并插入高优先级解密 Map」方式，避免包装 PropertySource 造成递归查询。
  */
 public class SensitiveConfigEnvironmentPostProcessor implements EnvironmentPostProcessor, Ordered {
-
+    //解密结果属性元的固定名字
     private static final String DECRYPTED_SOURCE_NAME = "decryptedSensitiveConfig";
 
     @Override
     public void postProcessEnvironment(ConfigurableEnvironment environment, SpringApplication application) {
+        //1. 加载.env环境变量
         loadLocalDotEnv(environment);
+        //2.取得主密钥
         String key = resolveKey(environment);
+        //3.准备解密结果
         Map<String, Object> decrypted = new LinkedHashMap<>();
+        //4.遍历配置来源
         for (PropertySource<?> source : environment.getPropertySources()) {
             if (DECRYPTED_SOURCE_NAME.equals(source.getName())) {
                 continue;
@@ -39,11 +43,13 @@ public class SensitiveConfigEnvironmentPostProcessor implements EnvironmentPostP
                 continue;
             }
             for (String name : enumerable.getPropertyNames()) {
+                //5.判断是否加密
                 Object raw = enumerable.getProperty(name);
                 if (!(raw instanceof String text) || !ConfigCrypto.isEncrypted(text)) {
                     continue;
                 }
                 try {
+                    //6.解密 调用 ConfigCrypto.decrypt
                     decrypted.put(name, ConfigCrypto.decrypt(text, key));
                 } catch (IllegalStateException e) {
                     if (key == null || key.isBlank()) {
@@ -54,6 +60,7 @@ public class SensitiveConfigEnvironmentPostProcessor implements EnvironmentPostP
                 }
             }
         }
+        //7.解密结果插入最高优先级，spring查询配置时，会优先找到明文。
         if (!decrypted.isEmpty()) {
             environment.getPropertySources().addFirst(new MapPropertySource(DECRYPTED_SOURCE_NAME, decrypted));
         }
@@ -67,13 +74,17 @@ public class SensitiveConfigEnvironmentPostProcessor implements EnvironmentPostP
         if (environment.getPropertySources().contains("localDotEnv")) {
             return;
         }
+        //取得当前程序启动目录
         Path dir = Path.of("").toAbsolutePath();
+        //从当前目录开始最多向上找4层
         for (int depth = 0; depth < 4 && dir != null; depth++, dir = dir.getParent()) {
+            //找到第一个env时停下
             Path candidate = dir.resolve(".env");
             if (!Files.isRegularFile(candidate)) {
                 continue;
             }
             Map<String, Object> values = new LinkedHashMap<>();
+            //处理内容： 去掉 UTF-8 BOM | 去掉首尾空格 | 忽略空行和 `#` 注释 | 按第一个 `=` 切分 | 去掉值两端的单引号或双引号
             try {
                 List<String> lines = Files.readAllLines(candidate, StandardCharsets.UTF_8);
                 for (int i = 0; i < lines.size(); i++) {
@@ -99,6 +110,7 @@ public class SensitiveConfigEnvironmentPostProcessor implements EnvironmentPostP
                         values.put(name, value);
                     }
                 }
+                //出现异常
             } catch (IOException e) {
                 return;
             }
@@ -110,6 +122,7 @@ public class SensitiveConfigEnvironmentPostProcessor implements EnvironmentPostP
     }
 
     private String resolveKey(ConfigurableEnvironment environment) {
+        // 创建一个能按照优先级查询整个spring environment的解析器
         PropertySourcesPropertyResolver resolver = new PropertySourcesPropertyResolver(
                 environment.getPropertySources());
         String key = resolver.getProperty("config.enc.key");

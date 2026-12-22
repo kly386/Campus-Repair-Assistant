@@ -19,6 +19,7 @@ import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
 
 /**
+ * * @DecryptRequestBody 真正执行的地方
  * 配合 @DecryptRequestBody：在 @RequestBody 反序列化前解密信封请求体，
  * 解密后的 JSON 仍会正常走 DTO 反序列化 + @Valid 参数校验。
  */
@@ -30,6 +31,7 @@ public class DecryptRequestBodyAdvice implements RequestBodyAdvice {
     private final ParamCryptoService paramCryptoService;
 
     @Override
+    //判断是否处理
     public boolean supports(MethodParameter methodParameter, Type targetType,
                             Class<? extends HttpMessageConverter<?>> converterType) {
         return methodParameter.hasParameterAnnotation(DecryptRequestBody.class)
@@ -58,7 +60,7 @@ public class DecryptRequestBodyAdvice implements RequestBodyAdvice {
                                   Type targetType, Class<? extends HttpMessageConverter<?>> converterType) {
         return body;
     }
-
+    //这是一个自定义的http输入消息
     private static final class CachedBodyHttpInputMessage implements HttpInputMessage {
         private final HttpHeaders headers;
         private final byte[] body;

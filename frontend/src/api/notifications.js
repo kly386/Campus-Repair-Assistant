@@ -1,5 +1,5 @@
 import http from './http';
-
+//前端通知模块的API封装
 /** 当前用户通知和未读数。 */
 export function fetchNotifications() {
   return http.get('/notifications').then((r) => r.data.data);

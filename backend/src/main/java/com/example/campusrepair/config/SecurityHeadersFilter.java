@@ -11,7 +11,7 @@ import java.io.IOException;
 
 /**
  * 统一安全响应头。
- *
+ *在请求进入 Controller、以及响应返回浏览器时，统一给响应加上安全头。
  * <p>防止 MIME 嗅探、点击劫持、Referrer 泄漏，以及浏览器把接口响应当作页面脚本执行。</p>
  */
 @Component

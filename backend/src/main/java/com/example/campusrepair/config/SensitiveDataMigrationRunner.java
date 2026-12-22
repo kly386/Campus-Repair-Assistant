@@ -18,8 +18,11 @@ import java.util.regex.Pattern;
 
 /**
  * 启动时迁移历史明文数据：
- * 1) 已配置 DB_CRYPTO_KEY 时，把 user / repair_order 中遗留的明文敏感字段加密并补齐盲索引；
- * 2) 把遗留明文密码升级为 BCrypt，避免演示账号长期以明文保存。
+ * 1) 已配置 DB_CRYPTO_KEY 时，把 user / repair_order 表中遗留的明文敏感字段加密并补齐盲索引；
+ * 2) 把遗留明文密码升级为 BCrypt，避免演示账号长期以明文保存
+ * 1. 把用户表中的敏感字段加密，并补齐盲索引；
+ * 2. 把报修工单中的联系电话加密；
+ * 3. 把遗留的明文密码转换成 BCrypt。
  * 已加密字段不会重复加密，失败只告警不阻塞启动。
  */
 @Slf4j
@@ -61,6 +64,7 @@ public class SensitiveDataMigrationRunner implements ApplicationRunner {
     }
 
     private int migrateUsers(AesStringAttributeConverter converter) {
+        //用户表迁移
         List<UserRow> rows = jdbcTemplate.query(
                 "SELECT id, real_name, phone, email, wx_openid, phone_hash, email_hash, wx_hash FROM `user`",
                 (rs, rowNum) -> new UserRow(
@@ -111,6 +115,7 @@ public class SensitiveDataMigrationRunner implements ApplicationRunner {
 
     private int migrateOrders(AesStringAttributeConverter converter) {
         List<OrderRow> rows = jdbcTemplate.query(
+                //工单表迁移
                 "SELECT id, contact_phone, backup_phone FROM repair_order",
                 (rs, rowNum) -> new OrderRow(
                         rs.getLong("id"),

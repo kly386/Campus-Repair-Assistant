@@ -54,7 +54,7 @@ public class RepairOrder {
 
     @Column(name = "room")
     private String room;
-
+    //工单联系电话+备用电话透明加密
     @Convert(converter = com.example.campusrepair.security.AesStringAttributeConverter.class)
     @Column(name = "contact_phone")
     private String contactPhone;

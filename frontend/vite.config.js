@@ -1,3 +1,4 @@
+//**启动前端开发 / 预览服务器，把接口和 WebSocket 转发到本机 8081，并打包时拆分第三方库。**
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
@@ -21,7 +22,7 @@ function createProxy() {
 }
 
 export default defineConfig({
-  envDir: '..',
+  envDir: '..', //读取.env代码
   plugins: [vue()],
   server: {
     host: true,

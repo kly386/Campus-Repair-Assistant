@@ -30,7 +30,12 @@ import java.util.Set;
 
 /**
  * RBAC 与账号锁定管理接口。
- *
+ *- 接收前端发来的 HTTP 请求
+ * - 看 URL、请求体里是什么
+ * - 检查当前人有没有对应权限
+ * - 取出当前操作人、客户端 IP
+ * - 调用 `RbacAdminService` / `AccountLockService` 真正干活
+ * - 把结果包装成 `ApiResponse` 返回
  * <p>角色/权限变更和锁定操作均写审计日志，并立即使目标用户 Token 失效。
  * 所有接口都带 {@link RequirePermission}，不能只靠前端隐藏菜单。</p>
  */
@@ -41,13 +46,13 @@ public class RbacAdminController {
 
     private final RbacAdminService rbacAdminService;
     private final AccountLockService accountLockService;
-
+    //查
     @GetMapping("/roles")
     @RequirePermission("system:role:read")
     public ApiResponse<List<Role>> roles() {
         return ApiResponse.success(rbacAdminService.roles());
     }
-
+    //新增
     @PostMapping("/roles")
     @RequirePermission("system:role:create")
     public ApiResponse<Role> createRole(@Valid @RequestBody RoleUpsertRequest req,
@@ -56,7 +61,7 @@ public class RbacAdminController {
                 RequestUtils.clientIp(request));
         return ApiResponse.success("角色已创建", role);
     }
-
+    //修改
     @PutMapping("/roles/{roleId}")
     @RequirePermission("system:role:update")
     public ApiResponse<Role> updateRole(@PathVariable Long roleId,
@@ -66,7 +71,7 @@ public class RbacAdminController {
                 RequestUtils.clientIp(request));
         return ApiResponse.success("角色已更新", role);
     }
-
+    //删除
     @DeleteMapping("/roles/{roleId}")
     @RequirePermission("system:role:delete")
     public ApiResponse<Void> deleteRole(@PathVariable Long roleId, HttpServletRequest request) {
@@ -107,7 +112,7 @@ public class RbacAdminController {
                 RequestUtils.clientIp(request));
         return ApiResponse.success("权限已删除，受影响用户需重新登录", null);
     }
-
+    //给用户分配角色
     @PutMapping("/users/{userId}/roles")
     @RequirePermission("system:user:role")
     public ApiResponse<Void> assignRoles(@PathVariable Long userId,
@@ -117,7 +122,7 @@ public class RbacAdminController {
                 RequestUtils.clientIp(request));
         return ApiResponse.success("角色已更新，目标用户需重新登录", null);
     }
-
+    //给角色配置权限
     @PutMapping("/roles/{roleId}/permissions")
     @RequirePermission("system:role:permission")
     public ApiResponse<Void> assignPermissions(@PathVariable Long roleId,
@@ -127,7 +132,7 @@ public class RbacAdminController {
                 RequestUtils.clientIp(request));
         return ApiResponse.success("权限已更新，受影响用户需重新登录", null);
     }
-
+    //锁定
     @PostMapping("/users/{userId}/lock")
     @RequirePermission("system:user:lock")
     public ApiResponse<Void> lock(@PathVariable Long userId,
@@ -144,7 +149,7 @@ public class RbacAdminController {
         accountLockService.unlockUser(userId, AuthContext.userId(), RequestUtils.clientIp(request));
         return ApiResponse.success("账号已解锁", null);
     }
-
+    //内部静态类
     @Data
     public static class UserRoleRequest {
         private Set<Long> roleIds;

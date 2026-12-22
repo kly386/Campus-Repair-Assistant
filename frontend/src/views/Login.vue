@@ -454,7 +454,7 @@ async function doPasswordLogin() {
   }
   submitting.value = 'pwd';
   try {
-    const response = await loginByPassword(pwdForm);
+    const response = await loginByPassword(pwdForm);//调用api/auth.js/loginByPassword 函数
     await finishLogin(response.data);  //登录成功，处理登录结果
   } catch (error) {
     handleLoginError(error, '登录失败');
