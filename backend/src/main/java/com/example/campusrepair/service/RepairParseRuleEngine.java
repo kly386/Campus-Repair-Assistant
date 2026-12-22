@@ -21,6 +21,7 @@ import java.util.regex.Pattern;
 @Component
 public class RepairParseRuleEngine {
 
+    // 规则抽取：楼栋/房间/时间等硬字段优先用正则，避免模型幻觉
     private static final Pattern BUILDING_PATTERN = Pattern.compile(
             "([\\u4e00-\\u9fa5A-Za-z]{0,8}(?:[0-9一二三四五六七八九十]{1,3}|[A-Za-z])\\s*(?:号)?(?:宿舍楼|公寓楼|公寓|号楼|栋|楼|座))");
 
@@ -35,6 +36,7 @@ public class RepairParseRuleEngine {
 
     private static final DateTimeFormatter APPOINTMENT_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss");
 
+    // 分类词典/别名/紧急度关键词：规则层可解释、可调参
     private static final Map<String, List<String>> CATEGORY_WORDS = createCategoryWords();
 
     private static final Map<String, String> CATEGORY_ALIASES = Map.of(
@@ -88,6 +90,7 @@ public class RepairParseRuleEngine {
     }
 
     public RuleOutcome analyze(String text, RepairImageFacts facts) {
+        // 合并“用户文字 + 图片OCR/事实”后统一做规则抽取
         String combined = combine(text, facts);
         RuleOutcome outcome = new RuleOutcome();
 
@@ -108,6 +111,7 @@ public class RepairParseRuleEngine {
         outcome.setAppointmentTime(appointment);
         outcome.setTitle(title);
 
+        // 为每个字段记录证据来源和置信度，便于前端提示和日志追溯
         addEvidence(outcome, "title", title, "RULE", "根据描述生成标题", 0.72, false);
         addEvidence(outcome, "building", building, "RULE", building == null ? "未识别楼栋" : "楼栋正则命中", building == null ? 0 : 0.93, building == null);
         addEvidence(outcome, "room", room, "RULE", room == null ? "未识别房间号" : "房间号正则命中", room == null ? 0 : 0.93, room == null);

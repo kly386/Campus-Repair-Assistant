@@ -5,6 +5,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class ScreenStateHolder {
 
+    // 内存快照：保存最近一次大屏数据，供新连接立即获取
     private volatile String dashboard = "{}";
     private volatile String stream = "{}";
     private volatile long dashboardAt = 0L;
@@ -22,6 +23,7 @@ public class ScreenStateHolder {
     }
 
     public String snapshot() {
+        // 统一快照格式，前端只需处理type=snapshot
         return "{\"type\":\"snapshot\",\"ts\":" + System.currentTimeMillis()
                 + ",\"dashboardAt\":" + dashboardAt
                 + ",\"streamAt\":" + streamAt

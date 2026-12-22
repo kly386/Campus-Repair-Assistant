@@ -24,6 +24,7 @@ public class AiParseLogService {
     public void create(String parseId, Long userId, String rawRequest, String rawResponse,
                        String parsedResult, String modelVersion, long latencyMs,
                        boolean mock, boolean degraded) {
+        // ???????????/??/??/??/????????????
         if (repository == null || parseId == null || parseId.isBlank()) {
             return;
         }
@@ -46,6 +47,7 @@ public class AiParseLogService {
     }
 
     public void completeSubmit(Long orderId, String aiParsedInfo) {
+        // ??????parseId??????ID?????????????->???
         if (repository == null || aiParsedInfo == null || aiParsedInfo.isBlank()) {
             return;
         }

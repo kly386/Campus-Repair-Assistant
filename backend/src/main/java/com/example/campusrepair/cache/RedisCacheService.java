@@ -27,6 +27,7 @@ public class RedisCacheService {
     private long defaultTtlSeconds;
 
     public boolean available() {
+        // 探活失败不抛异常，调用方按“缓存不可用”走降级
         if (!enabled) {
             return false;
         }
@@ -52,6 +53,7 @@ public class RedisCacheService {
     }
 
     public void set(String key, String value, Duration ttl) {
+        // ?????TTL???????????key?????
         if (!available()) {
             return;
         }
@@ -90,6 +92,7 @@ public class RedisCacheService {
     }
 
     public Boolean setIfAbsent(String key, String value, Duration ttl) {
+        // SETNX???MQ/???????????
         if (!available()) {
             return false;
         }
@@ -102,6 +105,7 @@ public class RedisCacheService {
     }
 
     public Long increment(String key, int delta, Duration ttl) {
+        // ???????????TTL??????????
         if (!available()) {
             return null;
         }
@@ -118,6 +122,7 @@ public class RedisCacheService {
     }
 
     public void hIncrement(String key, String field, int delta, Duration ttl) {
+        // Hash???????/????????
         if (!available()) {
             return;
         }
@@ -157,6 +162,7 @@ public class RedisCacheService {
     }
 
     private Duration jitter(Duration ttl) {
+        // TTL?????TTL?????0~10%???
         long seconds = Math.max(1, ttl.getSeconds());
         long spread = Math.max(1, seconds / 10);
         return Duration.ofSeconds(seconds + ThreadLocalRandom.current().nextLong(0, spread + 1));

@@ -36,6 +36,7 @@ public class BehaviorEventConsumer {
             concurrency = "${app.behavior.kafka.concurrency:3}"
     )
     public void consume(String payload, Acknowledgment ack) {
+        // 消费端：解析 -> Redis幂等去重 -> 业务处理/计数 -> 手动ack；异常进DLQ
         BehaviorEventMessage message;
         try {
             message = objectMapper.readValue(payload, BehaviorEventMessage.class);
@@ -70,6 +71,7 @@ public class BehaviorEventConsumer {
             cache.hIncrement("feature:behavior:page", page, 1, Duration.ofDays(7));
             ack.acknowledge();
         } catch (Exception e) {
+            // 失败时清理去重key并入DLQ，避免坏消息卡住主队列
             log.error("[BEHAVIOR-MQ] 消费失败，转入 DLQ eventId={}", eventId, e);
             cache.delete(dedupeKey);
             sendDlq(eventId, payload);

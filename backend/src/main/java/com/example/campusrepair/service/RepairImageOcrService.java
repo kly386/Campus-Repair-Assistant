@@ -31,6 +31,7 @@ public class RepairImageOcrService {
     private final ImageDataUriSupport imageDataUriSupport;
 
     public OcrResult extract(List<MultipartFile> images, List<String> imageTypes) {
+        // OCR??????data URI???OCR?????/???????????
         List<String> uris = imageDataUriSupport.toDataUris(images);
         if (uris.isEmpty()) {
             return OcrResult.builder()

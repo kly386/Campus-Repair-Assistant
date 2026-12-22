@@ -61,6 +61,7 @@ public class RepairOrderServiceImpl implements RepairOrderService {
 
     @Override
     public RepairOrder createOrder(RepairOrder order) {
+        // 1) 构造“白名单对象”，避免前端伪造状态/维修员/评分等敏感字段
         LocalDateTime now = LocalDateTime.now();
         RepairOrder safe = new RepairOrder();
         safe.setGmtCreate(now);
@@ -88,7 +89,7 @@ public class RepairOrderServiceImpl implements RepairOrderService {
         safe.setAiParsedInfo(order.getAiParsedInfo());
         safe.setAiConfidence(order.getAiConfidence());
 
-        // 订单号
+        // 2) 生成订单号/幂等键/版本号：防重复提交并便于追踪
         if (!StringUtils.hasText(order.getOrderNo())) {
             safe.setOrderNo("RO" + now.format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"))
                     + String.format("%03d", ORDER_RANDOM.nextInt(1000)));
@@ -106,12 +107,13 @@ public class RepairOrderServiceImpl implements RepairOrderService {
         // 版本号
         safe.setVersion(0);
 
+        // 3) 落库并回填AI解析日志（把草稿parse记录关联到正式工单）
         RepairOrder saved = repairOrderRepository.save(safe);
         if (parseLogService != null) {
             parseLogService.completeSubmit(saved.getId(), safe.getAiParsedInfo());
         }
 
-        // 提交后异步派单
+        // 4) 旁路事件：派单消息/流事件失败不影响工单创建
         orderMessageQueue.send(new OrderMessage(OrderMessage.ORDER_SUBMITTED, saved.getId()));
         // 埋点/流事件（失败不影响）
         streamEventPublisher.publishSubmitted(saved);

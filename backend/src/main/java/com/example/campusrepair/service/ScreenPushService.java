@@ -29,10 +29,12 @@ public class ScreenPushService {
 
     @Scheduled(fixedDelayString = "${app.screen.push-interval-ms:5000}", initialDelay = 3000)
     public void push() {
+        // 定时推送：仅在功能开启且有在线大屏时执行
         if (!enabled || !screenWebSocketHandler.hasSessions()) {
             return;
         }
         try {
+            // 1) 取数 2) 更新内存快照 3) 写Redis热点快照 4) WebSocket广播
             long now = System.currentTimeMillis();
             String dashboard = objectMapper.writeValueAsString(dashboardService.overview());
             String stream = objectMapper.writeValueAsString(streamDashboardService.overview());

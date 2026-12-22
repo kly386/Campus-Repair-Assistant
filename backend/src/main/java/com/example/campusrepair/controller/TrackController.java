@@ -53,6 +53,7 @@ public class TrackController {
     public ApiResponse<Void> track(@Valid @RequestBody(required = false) TrackEventRequest request) {
         try {
             Long userId = AuthContext.userId();
+            // 优先发MQ异步处理；MQ未开启/发送失败则同步落库兜底
             if (!behaviorEventPublisher.publish(userId, request)) {
                 trackService.report(userId, request);
             }

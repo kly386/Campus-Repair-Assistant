@@ -76,6 +76,7 @@ public class AiImageFactExtractor {
     }
 
     public RepairImageFacts extract(String text, List<MultipartFile> images, List<String> imageTypes) {
+        // ??????????OCR??? + ????????????????????????/AI
         RepairImageFacts fallback = new RepairImageFacts();
         fallback.setImageTypes(normalizeTypes(imageTypes));
         if (images == null || images.isEmpty()) {

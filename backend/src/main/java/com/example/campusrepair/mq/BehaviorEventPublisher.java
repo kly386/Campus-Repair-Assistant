@@ -27,6 +27,7 @@ public class BehaviorEventPublisher {
     private String topic;
 
     public boolean publish(Long userId, TrackEventRequest request) {
+        // 生产端：userId做分区key保证同一用户相对有序；send().get等待确认防丢
         if (!enabled || userId == null || request == null) {
             return false;
         }
@@ -45,6 +46,7 @@ public class BehaviorEventPublisher {
             kafkaTemplate.send(topic, key, objectMapper.writeValueAsString(message)).get(3, TimeUnit.SECONDS);
             return true;
         } catch (Exception e) {
+            // 发送失败返回false，由TrackController走同步落库兜底
             log.warn("[BEHAVIOR-MQ] 发送失败，降级为同步落库 reason={}", e.getMessage());
             return false;
         }

@@ -20,12 +20,14 @@ public class ScreenWebSocketHandler extends TextWebSocketHandler {
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) {
+        // 新连接先发最新快照，避免页面等待下一次5秒定时推送
         sessions.add(session);
         send(session, holder.snapshot());
     }
 
     @Override
     protected void handleTextMessage(WebSocketSession session, TextMessage message) {
+        // 心跳：前端ping -> 后端pong，便于探活
         if ("ping".equalsIgnoreCase(message.getPayload())) {
             send(session, "{\"type\":\"pong\",\"ts\":" + System.currentTimeMillis() + "}");
         }
@@ -50,6 +52,7 @@ public class ScreenWebSocketHandler extends TextWebSocketHandler {
     }
 
     public void broadcast(String message) {
+        // 一推多：把同一份快照广播给所有在线大屏
         for (WebSocketSession session : sessions) {
             send(session, message);
         }

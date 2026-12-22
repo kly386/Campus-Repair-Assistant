@@ -94,6 +94,7 @@ public class AiRepairParseServiceImpl implements AiRepairParseService {
 
     @Override
     public RepairParseResult parse(String text, List<MultipartFile> images, List<String> imageTypes) {
+        // 1) 初始化本次解析上下文：parseId用于追溯，degraded/mock用于标记兜底状态
         long start = System.currentTimeMillis();
         String parseId = UUID.randomUUID().toString();
         List<String> notes = new ArrayList<>();
@@ -109,6 +110,7 @@ public class AiRepairParseServiceImpl implements AiRepairParseService {
             if ((text == null || text.isBlank()) && (images == null || images.isEmpty())) {
                 throw new IllegalArgumentException("报修描述和图片至少提供一项");
             }
+            // 2) 图片预校验：不合法则丢弃图片继续走文字解析，不阻断主流程
             try {
                 validateImages(images);
             } catch (IllegalArgumentException e) {
@@ -117,6 +119,7 @@ public class AiRepairParseServiceImpl implements AiRepairParseService {
                 addNote(notes, "图片校验失败：" + e.getMessage());
             }
 
+            // 3) 图片事实提取：OCR+视觉模型只产出“看见了什么”，失败则降级
             RepairImageFacts facts = extractFacts(text, images, imageTypes, notes);
             if (facts == null) {
                 facts = new RepairImageFacts();
@@ -135,6 +138,7 @@ public class AiRepairParseServiceImpl implements AiRepairParseService {
             append(rawResponse, "OCR：", facts.getRawOcrResponse());
             append(rawResponse, "VISION：", facts.getRawVisionResponse());
 
+            // 4) 规则引擎抽硬字段，并把分类码映射到数据库分类记录
             RepairParseRuleEngine.RuleOutcome rules = ruleEngine.analyze(text, facts);
             List<Map<String, Object>> categories = loadCategories();
             Map<String, Object> categoryRow = ruleEngine.matchCategory(rules.getCategoryCode(), categories);
@@ -152,6 +156,7 @@ public class AiRepairParseServiceImpl implements AiRepairParseService {
             List<String> similarCases = List.of();
             result.setSimilarCases(similarCases);
 
+            // 5) 结构化模型只补标题/摘要等软字段；失败时保留规则结果
             JsonNode root = null;
             boolean structureFailed = false;
             String userPrompt = buildUserPrompt(text, facts, rules);
@@ -188,6 +193,7 @@ public class AiRepairParseServiceImpl implements AiRepairParseService {
                 summary = buildSummary(title, categoryName, emergency, building, room);
             }
 
+            // 6) 置信度与人工确认策略：低置信/缺字段/降级/模型不确定时强制确认
             Double modelConfidence = root == null ? null : readConfidence(root.get("confidence"));
             boolean modelNeedConfirm = root != null && (root.path("need_manual_confirm").asBoolean(false)
                     || root.path("needConfirm").asBoolean(false));
@@ -221,6 +227,7 @@ public class AiRepairParseServiceImpl implements AiRepairParseService {
             result.setMissingFields(buildMissingFields(result));
             result.setFieldEvidence(buildEvidence(facts, rules, root));
 
+            // 7) 组装返回结果与aiParsedInfo（提交时回传），并写解析日志
             String description = buildDescription(text, facts, root);
             String modelReason = root == null ? "" : firstText(root, "reason");
             Map<String, Object> info = new LinkedHashMap<>();
@@ -257,6 +264,7 @@ public class AiRepairParseServiceImpl implements AiRepairParseService {
                     result.getModelVersion(), start, anyMock, degraded);
             return result;
         } catch (Exception e) {
+            // 8) 异常总兜底：返回可提交的fallback结果，并记录降级日志
             RepairParseResult fallback = fallbackResult(text, notes, e);
             logParse(parseId, rawRequest.toString(), rawResponse.toString(), fallback.getAiParsedInfo(),
                     joinModels(models), start, anyMock, true);

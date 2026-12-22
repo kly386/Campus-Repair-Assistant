@@ -71,6 +71,7 @@ public class AuthCodeService {
     }
 
     public void saveCaptcha(String captchaId, String code) {
+        // 优先写Redis（多实例共享）；Redis不可用时降级本地Map
         if (redisReady()) {
             cache.set("auth:captcha:" + captchaId, code, Duration.ofMillis(CAPTCHA_TTL_MILLIS));
             return;
@@ -83,6 +84,7 @@ public class AuthCodeService {
         if (captchaId == null || captchaId.isBlank() || input == null) {
             return false;
         }
+        // Redis分支：getDel保证验证码一次性消费
         if (redisReady()) {
             String stored = cache.getDel("auth:captcha:" + captchaId);
             return stored != null && stored.equalsIgnoreCase(input.trim());
@@ -129,6 +131,7 @@ public class AuthCodeService {
     }
 
     private boolean verifyCodeRedis(String codePrefix, String attemptPrefix, String key, String input) {
+        // Redis验证码校验：正确后删除；错误则累计次数，超5次失效
         if (input == null || input.isBlank()) {
             return false;
         }
